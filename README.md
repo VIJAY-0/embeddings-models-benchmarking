@@ -17,6 +17,16 @@ python -m venv .venv
 
 Place model folders under `models/` (for example `models/Qwen3-Embedding-0.6B/`), or pass a Hugging Face model id and let it download.
 
+## Run on any machine (one command)
+
+```
+python scripts/run_benchmark.py
+```
+
+This creates `.venv` if needed, installs the pinned requirements, runs the benchmark, and writes a `machine_<time>.json` report next to the results. The report records the CPU, memory, GPU, OS, library versions, git commit and the exact command, so runs from different machines can be compared.
+
+Any `embedding_bench` option can be added, for example `python scripts/run_benchmark.py --num-pairs 200 --precisions fp32 int8`. Use `--model Qwen/Qwen3-Embedding-0.6B` to download the model from Hugging Face instead of using `models/`, and `--skip-install` to reuse an existing `.venv`.
+
 ## Usage
 
 ```powershell
