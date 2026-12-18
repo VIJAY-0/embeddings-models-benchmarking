@@ -1,0 +1,17 @@
+# Virtual environment
+.venv/
+
+# Downloaded model weights and generated outputs (large, reproducible)
+models/
+results/
+
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Editor and OS noise
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
