@@ -1,11 +1,11 @@
-"""Running the benchmark: timing, and evaluating every model at every precision."""
+"""Running the benchmark: timing, and evaluating every model at every precision on every dataset."""
 
 from __future__ import annotations
 
 import gc
 import statistics
 import time
-from typing import TYPE_CHECKING, Callable, Protocol
+from typing import TYPE_CHECKING, Callable, Protocol, Sequence
 
 import numpy as np
 
@@ -53,12 +53,19 @@ def latency_ms(model: Encoder, queries: list[str], sample_size: int, clock: Cloc
 def measure(model: Encoder, result: Result, evaluation: EvaluationSet, config: Config,
             reference: Reference | None) -> Reference:
     """Fill `result` with speed, retrieval quality and fidelity to `reference` (the fp32 variant is its own
-    reference). Returns this variant's embeddings and ranking, which become the reference for fp32."""
-    result.docs_per_sec, doc_emb = throughput(model, evaluation.documents, config.repeats)
+    reference). Returns this variant's embeddings and ranking, which become the reference for fp32.
+
+    Speed is timed on the first `timing_docs` documents (a random sample, as the corpus is shuffled), so
+    it costs the same for every dataset; quality is measured on the whole corpus, encoded once."""
+    sample = evaluation.documents[:config.timing_docs]
+    result.docs_per_sec, sample_emb = throughput(model, sample, config.repeats)
     result.latency_ms = latency_ms(model, evaluation.queries, config.latency_queries)
+    doc_emb = sample_emb if len(sample) == len(evaluation.documents) else model.encode_documents(evaluation.documents)
     result.dim = int(doc_emb.shape[1])
 
-    ranking = Ranking.from_embeddings(model.encode_queries(evaluation.queries), doc_emb)
+    ranking = Ranking.from_embeddings(model.encode_queries(evaluation.queries), doc_emb, evaluation.relevant,
+                                      excluded=evaluation.excluded)
+    result.ndcg_at_10 = ranking.ndcg_at(10)
     result.recall_at_1, result.recall_at_5, result.recall_at_10 = (ranking.recall_at(k) for k in (1, 5, 10))
     result.mrr_at_10 = ranking.mean_reciprocal_rank()
 
@@ -70,38 +77,54 @@ def measure(model: Encoder, result: Result, evaluation: EvaluationSet, config: C
     return own
 
 
-def run_benchmark(config: Config, evaluation: EvaluationSet,
+def run_benchmark(config: Config, evaluations: Sequence[EvaluationSet],
                   on_result: Callable[[list[Result]], None] | None = None) -> list[Result]:
-    """Evaluate every model at every precision. A failing variant records its error and the run continues.
+    """Evaluate every model at every precision on every dataset, one result row each. Each variant is loaded
+    once for all datasets. A failure is recorded in its rows and the run continues.
 
-    `on_result` gets the results so far after each variant (used to save partial results, so a crash
-    late in a long run keeps the finished rows).
+    `on_result` gets the results so far after each row (used to save partial results, so a crash late in a
+    long run keeps the finished rows).
     """
     from .device import free_memory
     from .model import EmbeddingModel
 
     results: list[Result] = []
+
+    def record(result: Result) -> None:
+        results.append(result)
+        add_ratios(results)
+        if on_result is not None:
+            on_result(results)
+
     for model_name in config.models:
-        reference: Reference | None = None  # the fp32 reference is per model
+        references: dict[str, Reference] = {}  # per dataset: the fp32 reference of this model
         for precision in config.run_precisions:
             print(f"\n== {model_name} [{precision}] ==", flush=True)
-            result = Result(model_name, precision, config.device)
             model: EmbeddingModel | None = None
             try:
                 model = EmbeddingModel.load(model_name, precision, config)
-                result.size_mb = model.size_mb()
-                own = measure(model, result, evaluation, config, reference)
-                if precision == REFERENCE_PRECISION:
-                    reference = own
+                size_mb = model.size_mb()
             except Exception as exc:  # deliberate catch-all: record it and continue with the next variant
-                result.error = f"{type(exc).__name__}: {exc}"
-                print(f"  FAILED: {result.error}")
+                error = f"{type(exc).__name__}: {exc}"
+                print(f"  FAILED: {error}")
+                for evaluation in evaluations:
+                    record(Result(model_name, precision, evaluation.name, config.device, error=error))
+            else:
+                for evaluation in evaluations:
+                    result = Result(model_name, precision, evaluation.name, config.device, size_mb=size_mb)
+                    try:
+                        own = measure(model, result, evaluation, config, references.get(evaluation.name))
+                        if precision == REFERENCE_PRECISION:
+                            references[evaluation.name] = own
+                        print(f"  {evaluation.name:<16} nDCG@10 {result.ndcg_at_10:.4f}  {result.docs_per_sec:.1f} docs/s",
+                              flush=True)
+                    except Exception as exc:  # e.g. out of GPU memory on long documents; try the next dataset
+                        result.error = f"{type(exc).__name__}: {exc}"
+                        print(f"  {evaluation.name:<16} FAILED: {result.error}", flush=True)
+                        free_memory(config.device)
+                    record(result)
             finally:
                 del model
                 gc.collect()
                 free_memory(config.device)
-            results.append(result)
-            add_ratios(results)
-            if on_result is not None:
-                on_result(results)
     return results

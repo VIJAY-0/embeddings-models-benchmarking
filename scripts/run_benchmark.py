@@ -5,14 +5,15 @@
   2. Installs torch, a CUDA build when an NVIDIA GPU is found (or --device cuda is given), otherwise
      the CPU build, then the pinned requirements.
   3. Runs embedding_bench with every other option passed through. It downloads the models from
-     Hugging Face into models/ and writes results/ (including machine details).
+     Hugging Face into models/ and the datasets into the Hugging Face cache, and writes results/
+     (including machine details).
 
 Examples:
   python scripts/run_benchmark.py                                  # all models, GPU if there is one
   python scripts/run_benchmark.py --models qwen3-0.6b nemotron-1b  # some models (see --list-models)
   python scripts/run_benchmark.py --device cpu                     # force CPU
-  python scripts/run_benchmark.py --download-only                  # set up and fetch the models only
-  python scripts/run_benchmark.py --skip-install --num-pairs 200   # reuse .venv as it is
+  python scripts/run_benchmark.py --download-only                  # set up and fetch models and datasets
+  python scripts/run_benchmark.py --skip-install --datasets scifact fiqa   # reuse .venv as it is
 """
 
 from __future__ import annotations

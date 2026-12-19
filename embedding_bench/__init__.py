@@ -9,11 +9,12 @@ Run with:  python -m embedding_bench --help
   device         choosing CUDA / MPS / CPU, freeing GPU memory
   model          EmbeddingModel: load at a precision on a device, encode, size
   bidirectional  fix for Llama embedding models whose own code no longer attends bidirectionally
-  data           evaluation pairs (JSONL or Natural Questions)
-  metrics        recall@k, MRR, fidelity to the fp32 reference
-  benchmark      timing and the models x precisions loop
-  results        Result rows, ratios, table, CSV / JSON
+  dataset_catalog the evaluation datasets (BEIR / MTEB collections, Natural Questions), pinned
+  data           evaluation sets: loading, qrels, sampling; your own JSONL pairs
+  metrics        nDCG@10, recall@k, MRR (BEIR definitions); fidelity to the fp32 reference
+  benchmark      timing and the models x precisions x datasets loop
+  results        Result rows, ratios, mean over datasets, tables, CSV / JSON
   environment    machine and software details stored with the results
 
-config, catalog, hub and cli import nothing heavy, so --help and argument errors work without torch.
+config, catalog, dataset_catalog, hub and cli import nothing heavy, so --help and argument errors work without torch.
 """

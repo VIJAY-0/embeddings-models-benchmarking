@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .catalog import CATALOG
+from .dataset_catalog import DEFAULT_DATASETS, find_dataset
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,8 +31,13 @@ class Config:
     models: tuple[str, ...] = DEFAULT_MODELS
     precisions: tuple[str, ...] | None = None  # None: the default for the device
     device: str = "auto"  # auto, cpu, mps, cuda or cuda:N; 'auto' is resolved before the run
-    data: Path | None = None  # JSONL of {"query", "document"}; None: Natural Questions
-    num_pairs: int = 1000
+    datasets: tuple[str, ...] | None = None  # dataset keys; None: all of them, or none when `data` is given
+    data: Path | None = None  # your own JSONL of {"query", "document"}, evaluated as one more dataset
+    max_queries: int = 1000  # per dataset; a seeded random sample when a dataset has more
+    # Per dataset: every document relevant to a sampled query, plus random distractors up to this many.
+    # None: the whole corpus (realistic only for the small ones).
+    max_docs: int | None = 10_000
+    timing_docs: int = 1000  # documents per dataset whose encoding is timed `repeats` times
     max_seq_length: int = 256
     batch_size: int = 32
     repeats: int = 3
@@ -49,9 +55,15 @@ class Config:
             raise ValueError(f"unknown precision(s): {unknown}; choose from {list(PRECISIONS)}")
         if not _DEVICE.match(self.device):
             raise ValueError(f"unknown device {self.device!r}; use auto, cpu, cuda, cuda:N or mps")
-        for name in ("num_pairs", "max_seq_length", "batch_size", "repeats", "latency_queries"):
+        for key in self.datasets or ():
+            find_dataset(key)  # raises for an unknown key
+        if not self.run_datasets and self.data is None:
+            raise ValueError("at least one dataset is required")
+        for name in ("max_queries", "timing_docs", "max_seq_length", "batch_size", "repeats", "latency_queries"):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be >= 1, got {getattr(self, name)}")
+        if self.max_docs is not None and self.max_docs < 1:
+            raise ValueError(f"max_docs must be >= 1 (or None for the whole corpus), got {self.max_docs}")
         if self.threads is not None and self.threads < 1:
             raise ValueError(f"threads must be >= 1, got {self.threads}")
 
@@ -62,3 +74,10 @@ class Config:
         if requested is None:
             requested = GPU_DEFAULT_PRECISIONS if is_gpu(self.device) else CPU_DEFAULT_PRECISIONS
         return [REFERENCE_PRECISION] + [p for p in requested if p != REFERENCE_PRECISION]
+
+    @property
+    def run_datasets(self) -> list[str]:
+        """Dataset keys to evaluate (your own `data` file comes after them)."""
+        if self.datasets is not None:
+            return list(self.datasets)
+        return [] if self.data is not None else list(DEFAULT_DATASETS)

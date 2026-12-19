@@ -1,26 +1,38 @@
-"""Tests for timing and per-variant measurement, with a fake model and clock."""
+"""Tests for timing, per-dataset measurement and the benchmark loop, with a fake model and clock."""
 
 import numpy as np
 import pytest
 
-from embedding_bench.benchmark import latency_ms, measure, throughput
+from embedding_bench.benchmark import latency_ms, measure, run_benchmark, throughput
 from embedding_bench.config import Config
 from embedding_bench.data import EvaluationSet
+from embedding_bench.model import EmbeddingModel
 from embedding_bench.results import Result
 
 
 class FakeModel:
-    """Embeds text i of a list as the i-th unit vector, so query i retrieves document i."""
+    """Embeds "q3" and "d3" alike, as the 3rd unit vector, so query i retrieves document i.
+    Records the size of every document batch it encodes."""
 
     def __init__(self, noise: float = 0.0) -> None:
         self.noise = noise
+        self.document_batches: list[int] = []
 
-    def encode_documents(self, texts):
-        emb = np.eye(len(texts), 8)
+    def _embed(self, texts):
+        emb = np.zeros((len(texts), 16))
+        emb[np.arange(len(texts)), [int(t[1:]) for t in texts]] = 1.0
         emb[:, -1] += self.noise
         return emb / np.linalg.norm(emb, axis=1, keepdims=True)
 
-    encode_queries = encode_documents
+    def encode_documents(self, texts):
+        self.document_batches.append(len(texts))
+        return self._embed(texts)
+
+    def encode_queries(self, texts):
+        return self._embed(texts)
+
+    def size_mb(self):
+        return 100.0 if self.noise == 0 else 50.0
 
 
 class FakeClock:
@@ -34,37 +46,87 @@ class FakeClock:
         return self.now
 
 
+def _evaluation(name="s", n=4, extra_docs=0):
+    pairs = [(f"q{i}", f"d{i}") for i in range(n + extra_docs)]
+    return EvaluationSet.from_pairs(name, pairs, num_queries=n)
+
+
 def test_throughput_is_documents_over_median_duration():
-    rate, embeddings = throughput(FakeModel(), [f"doc {i}" for i in range(4)], repeats=3, clock=FakeClock(0.5))
+    rate, embeddings = throughput(FakeModel(), [f"d{i}" for i in range(4)], repeats=3, clock=FakeClock(0.5))
     assert rate == pytest.approx(4 / 0.5)
-    assert embeddings.shape == (4, 8)
+    assert embeddings.shape == (4, 16)
 
 
 def test_latency_is_median_milliseconds():
     assert latency_ms(FakeModel(), ["q1", "q2", "q3"], sample_size=3, clock=FakeClock(0.5)) == pytest.approx(500.0)
 
 
-EVALUATION = EvaluationSet.from_pairs([(f"q{i}", f"d{i}") for i in range(4)])
 CONFIG = Config(repeats=1, latency_queries=2)
 
 
 def test_fp32_measures_quality_and_is_its_own_reference():
-    result = Result("m", "fp32", "cpu")
-    reference = measure(FakeModel(), result, EVALUATION, CONFIG, reference=None)
-    assert result.dim == 8
+    result = Result("m", "fp32", "s", "cpu")
+    reference = measure(FakeModel(), result, _evaluation(), CONFIG, reference=None)
+    assert result.dim == 16
+    assert result.ndcg_at_10 == pytest.approx(1.0)
     assert result.recall_at_1 == 1.0 and result.mrr_at_10 == 1.0
     assert result.cos_mean_vs_fp32 == pytest.approx(1.0) and result.top10_overlap_vs_fp32 == 1.0
-    assert reference.doc_embeddings.shape == (4, 8)
+    assert reference.doc_embeddings.shape == (4, 16)
 
 
 def test_other_precisions_are_compared_with_the_reference():
-    reference = measure(FakeModel(), Result("m", "fp32", "cpu"), EVALUATION, CONFIG, reference=None)
-    result = Result("m", "bf16", "cpu")
-    measure(FakeModel(noise=0.5), result, EVALUATION, CONFIG, reference)
+    reference = measure(FakeModel(), Result("m", "fp32", "s", "cpu"), _evaluation(), CONFIG, reference=None)
+    result = Result("m", "bf16", "s", "cpu")
+    measure(FakeModel(noise=0.5), result, _evaluation(), CONFIG, reference)
     assert result.cos_mean_vs_fp32 < 1.0
 
 
 def test_without_a_reference_there_is_no_fidelity():
-    result = Result("m", "bf16", "cpu")
-    measure(FakeModel(), result, EVALUATION, CONFIG, reference=None)
+    result = Result("m", "bf16", "s", "cpu")
+    measure(FakeModel(), result, _evaluation(), CONFIG, reference=None)
     assert result.cos_mean_vs_fp32 is None and result.recall_at_1 == 1.0
+
+
+def test_speed_is_timed_on_a_sample_and_quality_uses_the_whole_corpus():
+    model, result = FakeModel(), Result("m", "fp32", "s", "cpu")
+    reference = measure(model, result, _evaluation(n=4, extra_docs=6), Config(repeats=2, timing_docs=3), None)
+    assert model.document_batches == [3, 3, 3, 10]  # warm-up, two timed repeats, then the whole corpus once
+    assert reference.doc_embeddings.shape == (10, 16)
+    assert result.recall_at_1 == 1.0
+
+
+def test_a_small_corpus_is_encoded_only_for_the_timing():
+    model = FakeModel()
+    measure(model, Result("m", "fp32", "s", "cpu"), _evaluation(n=4), Config(repeats=2, timing_docs=10), None)
+    assert model.document_batches == [4, 4, 4]
+
+
+class TestRunBenchmark:
+    CONFIG = Config(models=("good", "broken"), precisions=("bf16",), device="cpu", repeats=1, latency_queries=2)
+
+    @pytest.fixture(autouse=True)
+    def fake_loading(self, monkeypatch):
+        def load(name, precision, config):
+            if name == "broken":
+                raise RuntimeError("cannot load")
+            return FakeModel(noise=0.0 if precision == "fp32" else 0.5)
+        monkeypatch.setattr(EmbeddingModel, "load", staticmethod(load))
+
+    def test_one_row_per_model_precision_and_dataset(self):
+        saved = []
+        results = run_benchmark(self.CONFIG, [_evaluation("x"), _evaluation("y")], on_result=lambda r: saved.append(len(r)))
+        assert [(r.model, r.precision, r.dataset) for r in results] == [
+            (m, p, d) for m in ("good", "broken") for p in ("fp32", "bf16") for d in ("x", "y")]
+        assert saved == list(range(1, 9))  # saved after every row
+
+        good_bf16 = results[2]
+        assert good_bf16.error is None and good_bf16.size_ratio == pytest.approx(0.5)
+        assert good_bf16.cos_mean_vs_fp32 < 1.0  # compared with the fp32 reference on the same dataset
+        assert all(r.error == "RuntimeError: cannot load" and r.ndcg_at_10 is None for r in results[4:])
+
+    def test_a_failing_dataset_does_not_stop_the_others(self):
+        bad = EvaluationSet("bad", queries=["q99"], documents=["d0"], relevant=[{0: 1}])  # "q99" cannot be embedded
+        results = run_benchmark(Config(models=("good",), precisions=("fp32",), device="cpu", repeats=1),
+                                [bad, _evaluation("ok")])
+        assert results[0].dataset == "bad" and results[0].error.startswith("IndexError")
+        assert results[1].dataset == "ok" and results[1].error is None and results[1].ndcg_at_10 == pytest.approx(1.0)

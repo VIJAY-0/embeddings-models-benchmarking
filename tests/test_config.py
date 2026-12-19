@@ -2,8 +2,9 @@
 
 import pytest
 
-from embedding_bench.cli import catalog_table, parse_config
+from embedding_bench.cli import catalog_table, dataset_table, parse_config
 from embedding_bench.config import CPU_DEFAULT_PRECISIONS, DEFAULT_MODELS, GPU_DEFAULT_PRECISIONS, Config, is_gpu
+from embedding_bench.dataset_catalog import DEFAULT_DATASETS
 
 
 class TestConfig:
@@ -35,10 +36,22 @@ class TestConfig:
         with pytest.raises(ValueError, match="unknown precision"):
             Config(precisions=("fp8",))
 
-    @pytest.mark.parametrize("field", ["num_pairs", "batch_size", "repeats", "latency_queries", "max_seq_length"])
+    @pytest.mark.parametrize("field", ["max_queries", "max_docs", "timing_docs", "batch_size", "repeats",
+                                       "latency_queries", "max_seq_length"])
     def test_rejects_non_positive_sizes(self, field):
         with pytest.raises(ValueError, match=field):
             Config(**{field: 0})
+
+    def test_datasets_default_to_all_or_to_none_with_own_file(self, tmp_path):
+        assert Config().run_datasets == list(DEFAULT_DATASETS)
+        assert Config(data=tmp_path / "x.jsonl").run_datasets == []
+        assert Config(datasets=("scifact",), data=tmp_path / "x.jsonl").run_datasets == ["scifact"]
+
+    def test_rejects_unknown_or_no_datasets(self):
+        with pytest.raises(ValueError, match="unknown dataset"):
+            Config(datasets=("nope",))
+        with pytest.raises(ValueError, match="dataset"):
+            Config(datasets=())
 
     def test_rejects_empty_model_list(self):
         with pytest.raises(ValueError, match="model"):
@@ -56,7 +69,7 @@ class TestParseConfig:
                                   "--out-dir", str(tmp_path)])
         assert config.models == ("a/b",)
         assert config.precisions == ("int8",)
-        assert config.num_pairs == 7
+        assert config.max_queries == 7  # --num-pairs is the old name of --max-queries
         assert config.out_dir == tmp_path
         assert config.device == "auto"
 
@@ -66,11 +79,19 @@ class TestParseConfig:
         assert config.precisions is None
         assert config.run_precisions == list(GPU_DEFAULT_PRECISIONS)
 
-    def test_mode_flags(self):
-        _, args = parse_config(["--download-only", "--list-models"])
-        assert args.download_only and args.list_models
+    def test_dataset_flags(self):
+        config, _ = parse_config(["--datasets", "FiQA", "all", "--max-docs", "0", "--timing-docs", "5"])
+        assert config.datasets == ("fiqa",) + tuple(k for k in DEFAULT_DATASETS if k != "fiqa")
+        assert config.max_docs is None  # 0: the whole corpus
+        assert config.timing_docs == 5
+        assert parse_config([])[0].datasets is None and parse_config([])[0].max_docs == 10_000
 
-    @pytest.mark.parametrize("argv", [["--device", "gpu"], ["--threads", "0"], ["--precisions", "fp8"]])
+    def test_mode_flags(self):
+        _, args = parse_config(["--download-only", "--list-models", "--list-datasets"])
+        assert args.download_only and args.list_models and args.list_datasets
+
+    @pytest.mark.parametrize("argv", [["--device", "gpu"], ["--threads", "0"], ["--precisions", "fp8"],
+                                      ["--datasets", "nope"], ["--max-docs", "-1"]])
     def test_invalid_values_exit_with_usage_error(self, argv):
         with pytest.raises(SystemExit):
             parse_config(argv)
@@ -79,3 +100,8 @@ class TestParseConfig:
 def test_catalog_table_lists_every_model():
     table = catalog_table()
     assert all(model in table for model in DEFAULT_MODELS)
+
+
+def test_dataset_table_lists_every_dataset():
+    table = dataset_table()
+    assert all(key in table for key in DEFAULT_DATASETS)
