@@ -2,7 +2,7 @@
 
 import pytest
 
-from embedding_bench.cli import catalog_table, dataset_table, parse_config
+from embedding_bench.cli import catalog_table, dataset_table, parse_config, unmounted_drive
 from embedding_bench.config import CPU_DEFAULT_PRECISIONS, DEFAULT_MODELS, GPU_DEFAULT_PRECISIONS, Config, is_gpu
 from embedding_bench.dataset_catalog import DEFAULT_DATASETS
 
@@ -105,3 +105,13 @@ def test_catalog_table_lists_every_model():
 def test_dataset_table_lists_every_dataset():
     table = dataset_table()
     assert all(key in table for key in DEFAULT_DATASETS)
+
+
+@pytest.mark.parametrize("out_dir, mounted, refused", [
+    ("/content/drive/MyDrive/bench", False, True),   # Drive not mounted: would write to the VM's disk
+    ("/content/drive/MyDrive/bench", True, False),
+    ("/content/results", False, False),              # not on Drive at all
+    ("/content/drive-backup/bench", False, False),
+])
+def test_results_on_an_unmounted_colab_drive_are_refused(out_dir, mounted, refused):
+    assert unmounted_drive(out_dir, is_mount=lambda path: mounted) is refused

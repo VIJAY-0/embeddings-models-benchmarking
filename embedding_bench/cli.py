@@ -6,10 +6,11 @@ Parsing imports nothing heavy, so --help, --list-models, --list-datasets and arg
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 from .catalog import CATALOG, expand_models
 from .config import DEFAULT_MODELS, PRECISIONS, PROJECT_ROOT, Config
@@ -157,6 +158,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                       + "\nUse the same options, another --out-dir, or no --resume for a new run.", file=sys.stderr)
                 return 2
 
+    if unmounted_drive(config.out_dir):
+        print(f"error: {config.out_dir} is on Google Drive, but Drive is not mounted: the results would go to this "
+              "machine's own disk and be lost with the session. Mount it first, in a notebook cell:\n"
+              "  from google.colab import drive; drive.mount('/content/drive')", file=sys.stderr)
+        return 2
     stem = previous.stem if previous else run_stem(config.out_dir, datetime.now())
     stem.parent.mkdir(parents=True, exist_ok=True)
     with tee_output(stem.with_suffix(".log")):
@@ -209,6 +215,15 @@ def _run(config: Config, stem: Path, previous) -> int:
     csv_path, json_path = save(results)
     print(f"\nSaved: {csv_path}\n       {json_path}")
     return 0
+
+
+COLAB_DRIVE = "/content/drive"  # where Colab mounts Google Drive
+
+
+def unmounted_drive(out_dir: Path, is_mount: Callable[[str], bool] = os.path.ismount) -> bool:
+    """True when `out_dir` is under Colab's Drive folder but Drive is not mounted there."""
+    paths = {Path(out_dir).as_posix(), Path(os.path.abspath(out_dir)).as_posix()}
+    return any(p.startswith(COLAB_DRIVE + "/") for p in paths) and not is_mount(COLAB_DRIVE)
 
 
 def download(config: Config) -> int:
