@@ -92,8 +92,8 @@ def test_without_a_reference_there_is_no_fidelity():
 def test_speed_is_timed_on_a_sample_and_quality_uses_the_whole_corpus():
     model, result = FakeModel(), Result("m", "fp32", "s", "cpu")
     reference = measure(model, result, _evaluation(n=4, extra_docs=6), Config(repeats=2, timing_docs=3), None)
-    assert model.document_batches == [3, 3, 3, 10]  # warm-up, two timed repeats, then the whole corpus once
-    assert reference.doc_embeddings.shape == (10, 16)
+    assert model.document_batches == [3, 3, 3, 7]  # warm-up, two timed repeats, then the documents not timed
+    np.testing.assert_array_equal(reference.doc_embeddings, FakeModel().encode_documents([f"d{i}" for i in range(10)]))
     assert result.recall_at_1 == 1.0
 
 
@@ -103,13 +103,20 @@ def test_a_small_corpus_is_encoded_only_for_the_timing():
     assert model.document_batches == [4, 4, 4]
 
 
-def test_encoding_with_progress_keeps_order_and_reports(monkeypatch, capsys):
+def test_encoding_with_progress_goes_longest_first_and_keeps_order(monkeypatch, capsys):
     monkeypatch.setattr(benchmark, "PROGRESS_CHUNK", 3)
-    model, texts = FakeModel(), [f"d{i}" for i in range(8)]
-    embeddings = encode_with_progress(model.encode_documents, texts, "documents", clock=FakeClock(60.0))
-    assert model.document_batches == [3, 3, 2]
-    np.testing.assert_array_equal(embeddings, FakeModel().encode_documents(texts))
-    assert "documents: 8/8" in capsys.readouterr().out
+    encoded, model = [], FakeModel()
+    texts = [f"d{i}" for i in range(12)]  # "d10" and "d11" are the longest
+
+    def encode(batch):
+        encoded.extend(batch)
+        return model.encode_documents(batch)
+    embeddings = encode_with_progress(encode, texts, "documents", clock=FakeClock(60.0))
+
+    assert model.document_batches == [3, 3, 3, 3]
+    assert encoded[:2] == ["d10", "d11"]
+    np.testing.assert_array_equal(embeddings, FakeModel().encode_documents(texts))  # given order
+    assert "documents: 12/12" in capsys.readouterr().out
 
 
 class TestRunBenchmark:

@@ -56,20 +56,32 @@ def latency_ms(model: Encoder, queries: list[str], sample_size: int, clock: Cloc
 
 def encode_with_progress(encode: Callable[[list[str]], np.ndarray], texts: list[str], label: str,
                          clock: Clock = time.perf_counter) -> np.ndarray:
-    """`encode(texts)` in chunks, logging progress, rate and time left about every PROGRESS_SECONDS."""
+    """`encode(texts)` in chunks, logging progress, rate and time left about every PROGRESS_SECONDS.
+
+    The texts are encoded longest first, as sentence-transformers does within one call, so each batch holds
+    texts of similar length and little padding is computed; the embeddings come back in the given order.
+    Time left is estimated from the characters still to encode, as later (shorter) texts go faster."""
     if len(texts) <= PROGRESS_CHUNK:
         return encode(texts)
+    order = sorted(range(len(texts)), key=lambda i: -len(texts[i]))
+    in_order = [texts[i] for i in order]
+    total_chars, done_chars = sum(map(len, texts)), 0
     parts, start = [], clock()
     last_report = start
-    for begin in range(0, len(texts), PROGRESS_CHUNK):
-        parts.append(encode(texts[begin:begin + PROGRESS_CHUNK]))
-        done, now = min(begin + PROGRESS_CHUNK, len(texts)), clock()
+    for begin in range(0, len(in_order), PROGRESS_CHUNK):
+        chunk = in_order[begin:begin + PROGRESS_CHUNK]
+        parts.append(encode(chunk))
+        done, done_chars, now = begin + len(chunk), done_chars + sum(map(len, chunk)), clock()
         if now - last_report >= PROGRESS_SECONDS or done == len(texts):
-            rate = done / max(now - start, 1e-9)
-            left = f", {duration((len(texts) - done) / rate)} left" if done < len(texts) else ""
-            log(f"    {label}: {done:,}/{len(texts):,} ({rate:.1f}/s{left})")
+            elapsed = max(now - start, 1e-9)
+            left = (f", {duration((total_chars - done_chars) * elapsed / max(done_chars, 1))} left"
+                    if done < len(texts) else "")
+            log(f"    {label}: {done:,}/{len(texts):,} ({done / elapsed:.1f}/s{left})")
             last_report = now
-    return np.concatenate(parts)
+    sorted_emb = np.concatenate(parts)
+    embeddings = np.empty_like(sorted_emb)
+    embeddings[order] = sorted_emb
+    return embeddings
 
 
 def measure(model: Encoder, result: Result, evaluation: EvaluationSet, config: Config,
@@ -78,16 +90,16 @@ def measure(model: Encoder, result: Result, evaluation: EvaluationSet, config: C
     reference). Returns this variant's embeddings and ranking, which become the reference for fp32.
 
     Speed is timed on the first `timing_docs` documents (a random sample, as the corpus is shuffled), so
-    it costs the same for every dataset; quality is measured on the whole corpus, encoded once."""
-    sample = evaluation.documents[:config.timing_docs]
+    it costs the same for every dataset; quality is measured on the whole corpus. The timed documents'
+    embeddings are kept, so only the rest of the corpus is encoded again."""
+    sample, rest = evaluation.documents[:config.timing_docs], evaluation.documents[config.timing_docs:]
     log(f"    timing: {len(sample):,} documents x {config.repeats} ...")
     result.docs_per_sec, sample_emb = throughput(model, sample, config.repeats)
     result.latency_ms = latency_ms(model, evaluation.queries, config.latency_queries)
     log(f"    {result.docs_per_sec:.1f} docs/s, latency {result.latency_ms:.1f} ms per query")
-    if len(sample) == len(evaluation.documents):
-        doc_emb = sample_emb
-    else:
-        doc_emb = encode_with_progress(model.encode_documents, evaluation.documents, "documents")
+    doc_emb = sample_emb
+    if rest:
+        doc_emb = np.concatenate([sample_emb, encode_with_progress(model.encode_documents, rest, "other documents")])
     result.dim = int(doc_emb.shape[1])
 
     query_emb = encode_with_progress(model.encode_queries, evaluation.queries, "queries")
