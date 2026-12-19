@@ -25,9 +25,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import urllib.request
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
+GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
 # CUDA 13.x builds need a driver for CUDA 13 (nvidia-smi: "CUDA Version: 13.x") and a GPU of compute
 # capability 7.5 or newer (T4 and later).
 DEFAULT_TORCH_INDEX = "https://download.pytorch.org/whl/cu132"
@@ -76,7 +79,27 @@ def _create_venv(venv: Path) -> None:
               f"this is {platform.python_version()}. If installation fails, run this script with "
               f"python{TESTED_PYTHON[0]}.{TESTED_PYTHON[1]}.", flush=True)
     print(f"Creating virtual environment at {venv} ...", flush=True)
-    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    if subprocess.run([sys.executable, "-m", "venv", str(venv)]).returncode != 0:
+        # Debian/Ubuntu Pythons without the python3-venv package (Colab, many cloud images) have no
+        # ensurepip: create the venv without pip; _ensure_pip installs it.
+        print("Creating it without pip instead; pip is installed next.", flush=True)
+        shutil.rmtree(venv, ignore_errors=True)
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+
+
+def _ensure_pip(python: Path) -> None:
+    """Install pip into a venv that lacks it, e.g. one left behind by a Python without ensurepip."""
+    if _succeeds(python, "-m", "pip", "--version") or _succeeds(python, "-m", "ensurepip", "--upgrade"):
+        return
+    print(f"Installing pip into the virtual environment from {GET_PIP_URL} ...", flush=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "get-pip.py"
+        urllib.request.urlretrieve(GET_PIP_URL, script)
+        subprocess.run([str(python), str(script), "-q"], check=True)
+
+
+def _succeeds(python: Path, *arguments: str) -> bool:
+    return subprocess.run([str(python), *arguments], capture_output=True).returncode == 0
 
 
 def _wants_gpu(device: str) -> bool:
@@ -91,6 +114,7 @@ def _wants_gpu(device: str) -> bool:
 
 def _install(python: Path, gpu: bool, torch_index: str) -> None:
     print("Installing pinned requirements (quick once they are present) ...", flush=True)
+    _ensure_pip(python)
     _pip(python, "install", "-q", "--upgrade", "pip")
     if gpu:
         # Before requirements.txt: its torch pin is then already satisfied by the GPU build,
