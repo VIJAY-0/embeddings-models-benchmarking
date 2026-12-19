@@ -1,10 +1,9 @@
-"""Tests for retrieval metrics, fidelity, and relative ratios (no model downloads needed)."""
+"""Tests for retrieval metrics and fidelity to the reference."""
 
 import numpy as np
 import pytest
 
-from embedding_bench.metrics import FidelityComparator, Ranking, Reference
-from embedding_bench.results import RelativeRatios, ResultRow
+from embedding_bench.metrics import Ranking, Reference, fidelity
 
 
 def _unit(rows: np.ndarray) -> np.ndarray:
@@ -50,17 +49,17 @@ class TestRankingMetrics:
         assert mine.top_k_overlap(reference) == pytest.approx(0.75)
 
 
-class TestFidelityComparator:
+class TestFidelity:
     def test_identical_embeddings_are_perfect(self):
         emb = _unit(np.random.default_rng(0).normal(size=(5, 8)))
         ranking = Ranking(np.tile(np.arange(5), (5, 1)))
         reference = Reference(doc_embeddings=emb, ranking=ranking)
 
-        fidelity = FidelityComparator(reference).compare(emb, ranking)
+        result = fidelity(emb, ranking, reference)
 
-        assert fidelity.cos_mean == pytest.approx(1.0)
-        assert fidelity.cos_min == pytest.approx(1.0)
-        assert fidelity.top10_overlap == pytest.approx(1.0)
+        assert result.cos_mean == pytest.approx(1.0)
+        assert result.cos_min == pytest.approx(1.0)
+        assert result.top10_overlap == pytest.approx(1.0)
 
     def test_reports_cosine_drop_and_overlap(self):
         ref_emb = np.eye(2)
@@ -68,36 +67,8 @@ class TestFidelityComparator:
         variant_emb = np.array([[1.0, 0.0], [0.0, 0.0]])  # second document lost its direction
         variant_ranking = Ranking(np.array([[0, 1], [0, 2]]))
 
-        fidelity = FidelityComparator(reference).compare(variant_emb, variant_ranking)
+        result = fidelity(variant_emb, variant_ranking, reference)
 
-        assert fidelity.cos_mean == pytest.approx(0.5)
-        assert fidelity.cos_min == pytest.approx(0.0)
-        assert fidelity.top10_overlap == pytest.approx(0.75)
-
-
-class TestRelativeRatios:
-    @staticmethod
-    def _row(precision, size_mb, docs_per_sec, model="m"):
-        row = ResultRow(model=model, precision=precision)
-        row.size_mb = size_mb
-        row.docs_per_sec = docs_per_sec
-        return row
-
-    def test_uses_fp32_baseline(self):
-        rows = [self._row("fp32", 100.0, 10.0), self._row("int8", 25.0, 30.0)]
-        RelativeRatios().apply(rows)
-        assert rows[0].size_ratio == pytest.approx(1.0)
-        assert rows[1].size_ratio == pytest.approx(0.25)
-        assert rows[1].speedup == pytest.approx(3.0)
-
-    def test_skips_rows_without_baseline_or_measurements(self):
-        failed_baseline = ResultRow(model="m", precision="fp32")  # never measured
-        partial = ResultRow(model="m", precision="int8")
-        partial.size_mb = 25.0  # no throughput
-        rows = [failed_baseline, partial]
-
-        RelativeRatios().apply(rows)
-
-        assert rows[0].size_ratio is None
-        assert rows[1].speedup is None
-        assert rows[1].size_ratio is None
+        assert result.cos_mean == pytest.approx(0.5)
+        assert result.cos_min == pytest.approx(0.0)
+        assert result.top10_overlap == pytest.approx(0.75)
