@@ -7,7 +7,8 @@ from datetime import datetime
 import pytest
 
 from embedding_bench.config import Config
-from embedding_bench.results import Result, add_ratios, render_summary, render_table, summarize, write_results
+from embedding_bench.results import (Result, add_ratios, render_summary, render_table, run_stem, summarize,
+                                     write_results)
 
 EXPECTED_COLUMNS = [
     "model", "precision", "dataset", "device", "dim", "size_mb", "size_ratio", "docs_per_sec", "speedup",
@@ -91,9 +92,9 @@ def test_writes_csv_and_json(tmp_path):
     result = _result("fp32")
     result.recall_at_1, result.ndcg_at_10 = 0.5, 0.25
     datasets = [{"name": "d", "queries": 1, "documents": 2}]
+    stem = run_stem(tmp_path, datetime(2026, 1, 2, 3, 4, 5))
 
-    csv_path, json_path = write_results([result], config, {"cpu": "test"}, tmp_path, datetime(2026, 1, 2, 3, 4, 5),
-                                        datasets)
+    csv_path, json_path = write_results([result], config, {"cpu": "test"}, stem, datasets, [{"cpu": "later"}])
 
     assert csv_path.name == "benchmark_20260102-030405.csv"
     assert csv_path.read_text(encoding="utf-8").splitlines()[0] == ",".join(EXPECTED_COLUMNS)
@@ -101,5 +102,20 @@ def test_writes_csv_and_json(tmp_path):
     assert payload["results"][0]["recall@1"] == 0.5
     assert payload["args"]["max_queries"] == config.max_queries
     assert payload["environment"] == {"cpu": "test"}
+    assert payload["resumed_sessions"] == [{"cpu": "later"}]
     assert payload["datasets"] == datasets
     assert payload["summary"][0]["ndcg@10"] == 0.25
+    assert sorted(p.name for p in tmp_path.iterdir()) == [csv_path.name, json_path.name]  # no temporary files left
+
+
+def test_rewriting_replaces_the_files(tmp_path):
+    stem, config = tmp_path / "run", Config(out_dir=tmp_path, cache_dir=tmp_path)
+    write_results([_result("fp32")], config, {}, stem)
+    _, json_path = write_results([_result("fp32"), _result("bf16")], config, {}, stem)
+    assert len(json.loads(json_path.read_text(encoding="utf-8"))["results"]) == 2
+
+
+def test_rows_read_back_from_json_are_equal():
+    result = _result("fp32", 100.0, 10.0)
+    result.ndcg_at_10, result.error = 0.5, None
+    assert Result.from_record(json.loads(json.dumps(result.record()))) == result

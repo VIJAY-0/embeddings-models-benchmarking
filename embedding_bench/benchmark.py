@@ -13,12 +13,16 @@ from .config import REFERENCE_PRECISION, Config
 from .data import EvaluationSet
 from .metrics import Ranking, Reference, fidelity
 from .results import Result, add_ratios
+from .runlog import duration, log
 
 if TYPE_CHECKING:
+    from .checkpoint import ReferenceStore
     from .model import EmbeddingModel
 
 THROUGHPUT_WARMUP_DOCS = 32
 LATENCY_WARMUP_QUERIES = 5
+PROGRESS_CHUNK = 256  # texts encoded per call when progress is logged
+PROGRESS_SECONDS = 30  # at most one progress line this often
 Clock = Callable[[], float]
 
 
@@ -50,6 +54,24 @@ def latency_ms(model: Encoder, queries: list[str], sample_size: int, clock: Cloc
     return statistics.median(durations) * 1000
 
 
+def encode_with_progress(encode: Callable[[list[str]], np.ndarray], texts: list[str], label: str,
+                         clock: Clock = time.perf_counter) -> np.ndarray:
+    """`encode(texts)` in chunks, logging progress, rate and time left about every PROGRESS_SECONDS."""
+    if len(texts) <= PROGRESS_CHUNK:
+        return encode(texts)
+    parts, start = [], clock()
+    last_report = start
+    for begin in range(0, len(texts), PROGRESS_CHUNK):
+        parts.append(encode(texts[begin:begin + PROGRESS_CHUNK]))
+        done, now = min(begin + PROGRESS_CHUNK, len(texts)), clock()
+        if now - last_report >= PROGRESS_SECONDS or done == len(texts):
+            rate = done / max(now - start, 1e-9)
+            left = f", {duration((len(texts) - done) / rate)} left" if done < len(texts) else ""
+            log(f"    {label}: {done:,}/{len(texts):,} ({rate:.1f}/s{left})")
+            last_report = now
+    return np.concatenate(parts)
+
+
 def measure(model: Encoder, result: Result, evaluation: EvaluationSet, config: Config,
             reference: Reference | None) -> Reference:
     """Fill `result` with speed, retrieval quality and fidelity to `reference` (the fp32 variant is its own
@@ -58,13 +80,18 @@ def measure(model: Encoder, result: Result, evaluation: EvaluationSet, config: C
     Speed is timed on the first `timing_docs` documents (a random sample, as the corpus is shuffled), so
     it costs the same for every dataset; quality is measured on the whole corpus, encoded once."""
     sample = evaluation.documents[:config.timing_docs]
+    log(f"    timing: {len(sample):,} documents x {config.repeats} ...")
     result.docs_per_sec, sample_emb = throughput(model, sample, config.repeats)
     result.latency_ms = latency_ms(model, evaluation.queries, config.latency_queries)
-    doc_emb = sample_emb if len(sample) == len(evaluation.documents) else model.encode_documents(evaluation.documents)
+    log(f"    {result.docs_per_sec:.1f} docs/s, latency {result.latency_ms:.1f} ms per query")
+    if len(sample) == len(evaluation.documents):
+        doc_emb = sample_emb
+    else:
+        doc_emb = encode_with_progress(model.encode_documents, evaluation.documents, "documents")
     result.dim = int(doc_emb.shape[1])
 
-    ranking = Ranking.from_embeddings(model.encode_queries(evaluation.queries), doc_emb, evaluation.relevant,
-                                      excluded=evaluation.excluded)
+    query_emb = encode_with_progress(model.encode_queries, evaluation.queries, "queries")
+    ranking = Ranking.from_embeddings(query_emb, doc_emb, evaluation.relevant, excluded=evaluation.excluded)
     result.ndcg_at_10 = ranking.ndcg_at(10)
     result.recall_at_1, result.recall_at_5, result.recall_at_10 = (ranking.recall_at(k) for k in (1, 5, 10))
     result.mrr_at_10 = ranking.mean_reciprocal_rank()
@@ -78,53 +105,80 @@ def measure(model: Encoder, result: Result, evaluation: EvaluationSet, config: C
 
 
 def run_benchmark(config: Config, evaluations: Sequence[EvaluationSet],
-                  on_result: Callable[[list[Result]], None] | None = None) -> list[Result]:
+                  on_result: Callable[[list[Result]], None] | None = None, finished: Sequence[Result] = (),
+                  references: ReferenceStore | None = None) -> list[Result]:
     """Evaluate every model at every precision on every dataset, one result row each. Each variant is loaded
     once for all datasets. A failure is recorded in its rows and the run continues.
 
-    `on_result` gets the results so far after each row (used to save partial results, so a crash late in a
-    long run keeps the finished rows).
+    `on_result` gets the results so far after each row (used to save them, so a crash late in a long run
+    keeps the finished rows). `finished` are rows of an earlier session of this run: they are kept and not
+    measured again. `references` keeps the fp32 references on disk, so a later session can still compare
+    with them.
     """
     from .device import free_memory
     from .model import EmbeddingModel
 
-    results: list[Result] = []
+    order = {key: i for i, key in enumerate((m, p, e.name) for m in config.models for p in config.run_precisions
+                                            for e in evaluations)}
+    results = [r for r in finished if r.key in order]
+    done = {r.key for r in results}
+    total, started = len(order), time.monotonic()
+    if done:
+        log(f"Continuing the run: {len(done)} of {total} rows already done")
 
-    def record(result: Result) -> None:
+    def record(result: Result, seconds: float | None = None) -> None:
         results.append(result)
+        results.sort(key=lambda r: order[r.key])
         add_ratios(results)
         if on_result is not None:
             on_result(results)
+        took = f" in {duration(seconds)}" if seconds is not None else ""
+        log(f"  [{len(results)}/{total} rows done{took}, {duration(time.monotonic() - started)} elapsed]")
 
     for model_name in config.models:
-        references: dict[str, Reference] = {}  # per dataset: the fp32 reference of this model
+        in_memory: dict[str, Reference] = {}  # per dataset: the fp32 reference of this model
         for precision in config.run_precisions:
-            print(f"\n== {model_name} [{precision}] ==", flush=True)
+            pending = [e for e in evaluations if (model_name, precision, e.name) not in done]
+            if not pending:
+                continue
+            log(f"== {model_name} [{precision}]: loading ({len(pending)} dataset(s) to measure) ...")
             model: EmbeddingModel | None = None
+            load_start = time.monotonic()
             try:
                 model = EmbeddingModel.load(model_name, precision, config)
                 size_mb = model.size_mb()
             except Exception as exc:  # deliberate catch-all: record it and continue with the next variant
                 error = f"{type(exc).__name__}: {exc}"
-                print(f"  FAILED: {error}")
-                for evaluation in evaluations:
+                log(f"  FAILED to load: {error}")
+                for evaluation in pending:
                     record(Result(model_name, precision, evaluation.name, config.device, error=error))
             else:
-                for evaluation in evaluations:
+                log(f"  loaded in {duration(time.monotonic() - load_start)}, {size_mb:,.0f} MB")
+                for evaluation in pending:
+                    log(f"  {evaluation.name} ({len(evaluation):,} queries, {len(evaluation.documents):,} documents)")
                     result = Result(model_name, precision, evaluation.name, config.device, size_mb=size_mb)
+                    row_start = time.monotonic()
+                    reference = in_memory.get(evaluation.name)
+                    if reference is None and precision != REFERENCE_PRECISION and references is not None:
+                        reference = references.load(model_name, evaluation)
                     try:
-                        own = measure(model, result, evaluation, config, references.get(evaluation.name))
+                        own = measure(model, result, evaluation, config, reference)
                         if precision == REFERENCE_PRECISION:
-                            references[evaluation.name] = own
-                        print(f"  {evaluation.name:<16} nDCG@10 {result.ndcg_at_10:.4f}  {result.docs_per_sec:.1f} docs/s",
-                              flush=True)
+                            in_memory[evaluation.name] = own
+                            if references is not None:
+                                references.save(model_name, evaluation, own)
+                        fid = (f", top-10 overlap with fp32 {result.top10_overlap_vs_fp32:.4f}"
+                               if precision != REFERENCE_PRECISION and result.top10_overlap_vs_fp32 is not None else "")
+                        log(f"  {evaluation.name}: nDCG@10 {result.ndcg_at_10:.4f}, recall@10 {result.recall_at_10:.4f}{fid}")
                     except Exception as exc:  # e.g. out of GPU memory on long documents; try the next dataset
                         result.error = f"{type(exc).__name__}: {exc}"
-                        print(f"  {evaluation.name:<16} FAILED: {result.error}", flush=True)
+                        log(f"  {evaluation.name}: FAILED: {result.error}")
                         free_memory(config.device)
-                    record(result)
+                    record(result, time.monotonic() - row_start)
             finally:
                 del model
                 gc.collect()
                 free_memory(config.device)
+        if references is not None:
+            references.drop(model_name)
     return results

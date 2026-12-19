@@ -13,7 +13,9 @@ Run with:  python -m embedding_bench --help
   data           evaluation sets: loading, qrels, sampling; your own JSONL pairs
   metrics        nDCG@10, recall@k, MRR (BEIR definitions); fidelity to the fp32 reference
   benchmark      timing and the models x precisions x datasets loop
-  results        Result rows, ratios, mean over datasets, tables, CSV / JSON
+  results        Result rows, ratios, mean over datasets, tables, CSV / JSON (rewritten after every row)
+  checkpoint     --resume: continuing a stopped run, fp32 references kept on disk meanwhile
+  runlog         timestamped progress lines and the run's .log file
   environment    machine and software details stored with the results
 
 config, catalog, dataset_catalog, hub and cli import nothing heavy, so --help and argument errors work without torch.

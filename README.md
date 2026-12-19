@@ -88,6 +88,32 @@ When a variant, or one of its datasets, runs out of GPU memory, the affected row
 
 On GPU the default precisions are fp32 (the reference), fp16 and bf16. int8 here is PyTorch dynamic quantization, which only runs on CPU. Use `--device cpu --precisions int8` to measure it.
 
+## Long runs, Google Colab and restarts
+
+The run writes three files under `--out-dir`, all named `benchmark_<start time>`:
+
+- `.log`: a copy of everything printed. Each line has a timestamp, and long encodes report progress and time left about every 30 seconds.
+- `.csv` and `.json`: the results, rewritten after every row (one model, precision and dataset). Each is replaced in one step, so a run killed while saving still leaves the previous complete file.
+
+`--resume` continues the latest run in `--out-dir`. Finished rows are kept. Missing rows, and rows that failed, are run again. If `--out-dir` has no run yet, `--resume` starts a new one, so you can use the same command for the first run and every restart. A run is only continued with the same settings (models, precisions, datasets, sampling, device); otherwise the command stops with exit code 2 and says what differs. While a model is being measured, its fp32 reference is kept in `benchmark_<start time>_references/`, so precisions measured after a restart still get fidelity columns. The folder is deleted when the model is done.
+
+On Colab, all of `/content` is erased when the session ends, so put the results on Google Drive. First mount it from a notebook cell:
+
+```python
+from google.colab import drive; drive.mount('/content/drive')
+```
+
+Then, in the terminal:
+
+```bash
+cd /content && git clone -b beir-retrieval-datasets <this repository> && cd embeddings-models-benchmarking
+nohup python3 scripts/run_benchmark.py --out-dir /content/drive/MyDrive/embedding-bench --resume \
+    --models qwen3-0.6b nemotron-1b --precisions fp32 fp16 > run.log 2>&1 &
+tail -f run.log
+```
+
+After a lost session, mount Drive again and run the same lines. The venv, models and datasets are downloaded again, and the run continues from the rows already on Drive.
+
 ## Setup by hand
 
 ```powershell
@@ -163,7 +189,9 @@ embedding_bench/
   data.py          evaluation sets: loading, qrels, sampling queries and corpus; your own JSONL pairs
   metrics.py       nDCG@10, recall@k, MRR (BEIR definitions); fidelity to fp32
   benchmark.py     timing and the models x precisions x datasets loop
-  results.py       result rows, ratios, mean over datasets, tables, CSV / JSON
+  results.py       result rows, ratios, mean over datasets, tables, CSV / JSON (rewritten after every row)
+  checkpoint.py    --resume: continuing a stopped run; fp32 references kept on disk meanwhile
+  runlog.py        timestamped progress lines and the run's .log file
   environment.py   machine details stored with the results
 tests/             one test file per module; no model download or GPU needed
 ```

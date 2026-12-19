@@ -75,7 +75,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cache-dir", type=Path, default=PROJECT_ROOT / "models",
                    help="where models are downloaded, one folder per model (default: models/)")
     p.add_argument("--download-only", action="store_true", help="download the models, then exit")
-    p.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "results", help="where results are written")
+    p.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "results",
+                   help="where results and the log are written (results are saved after every row)")
+    p.add_argument("--resume", nargs="?", const="latest", default=None, metavar="RESULTS",
+                   help="continue a run that stopped: the latest benchmark_*.json in --out-dir, or the given "
+                        "results file. Finished rows are kept, the rest (and failed rows) are run. Starts a new "
+                        "run when --out-dir has none, so the same command works for the first run and every restart")
     p.add_argument("--seed", type=int, default=42)
     return p
 
@@ -119,27 +124,62 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     import torch
 
-    from .benchmark import run_benchmark
-    from .data import load_evaluation_sets
-    from .device import describe_device, resolve_device
-    from .environment import describe_environment
-    from .results import render_summary, render_table, summarize, write_results
+    from .checkpoint import find_previous, load_previous, settings_differences
+    from .device import resolve_device
+    from .results import run_stem
+    from .runlog import tee_output
 
     try:
         device = resolve_device(config.device)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    config = replace(config, device=device)
-    config = replace(config, precisions=tuple(config.run_precisions))  # record the concrete list
+    # Record the concrete device, precisions and datasets, so a resumed run can be checked against them.
+    config = replace(config, device=device, precisions=tuple(config.run_precisions),
+                     datasets=tuple(config.run_datasets))
     if config.threads is not None:
         torch.set_num_threads(config.threads)
+
+    previous = None
+    if args.resume:
+        try:
+            path = find_previous(args.resume, config.out_dir)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if path is None:
+            print(f"--resume: no earlier run in {config.out_dir}; starting a new one")
+        else:
+            previous = load_previous(path)
+            if differences := settings_differences(config, previous):
+                print(f"error: cannot continue {path}: it was run with other settings:\n  "
+                      + "\n  ".join(differences)
+                      + "\nUse the same options, another --out-dir, or no --resume for a new run.", file=sys.stderr)
+                return 2
+
+    stem = previous.stem if previous else run_stem(config.out_dir, datetime.now())
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    with tee_output(stem.with_suffix(".log")):
+        return _run(config, stem, previous)
+
+
+def _run(config: Config, stem: Path, previous) -> int:
+    """Download, load the datasets, run (continuing `previous` if given) and save to `stem`.csv/.json."""
+    import torch
+
+    from .benchmark import run_benchmark
+    from .checkpoint import ReferenceStore
+    from .data import load_evaluation_sets
+    from .device import describe_device
+    from .environment import describe_environment
+    from .results import render_summary, render_table, summarize, write_results
 
     print(f"torch {torch.__version__}, threads: {torch.get_num_threads()}")
     print(f"device: {describe_device(config.device)}")
     print(f"models: {' '.join(config.models)}")
     print(f"precisions: {' '.join(config.precisions)}")
     print(f"datasets: {' '.join(config.run_datasets + ([str(config.data)] if config.data else []))}")
+    print(f"results: {stem}.csv / .json (saved after every row), log: {stem}.log", flush=True)
 
     if (status := download(config)) != 0:  # after the device check, so a bad --device fails first
         return status
@@ -149,13 +189,21 @@ def main(argv: Sequence[str] | None = None) -> int:
               + (f" (of {evaluation.corpus_size:,})" if evaluation.corpus_size else ""))
     datasets = [evaluation.describe() for evaluation in evaluations]
 
-    config.out_dir.mkdir(parents=True, exist_ok=True)
-    environment, started = describe_environment(), datetime.now()
+    environment = describe_environment()
+    if previous is None:
+        started_on, resumed = environment, []
+    else:
+        started_on, resumed = previous.environment, [*previous.resumed_sessions, environment]
+        if previous.environment.get("gpus") != environment.get("gpus"):
+            print(f"WARNING: this session's GPU {environment.get('gpus')} is not the one the run started on "
+                  f"{previous.environment.get('gpus')}; speeds from the two sessions are not comparable.")
 
     def save(results):
-        return write_results(results, config, environment, config.out_dir, started, datasets)
+        return write_results(results, config, started_on, stem, datasets, resumed)
 
-    results = run_benchmark(config, evaluations, on_result=save)  # saved after every row
+    results = run_benchmark(config, evaluations, on_result=save,  # saved after every row
+                            finished=previous.finished if previous else (),
+                            references=ReferenceStore(stem.with_name(stem.name + "_references")))
     print(render_table(results))
     print("\nMean over datasets:" + render_summary(summarize(results)))
     csv_path, json_path = save(results)

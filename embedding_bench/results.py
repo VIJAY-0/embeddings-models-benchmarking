@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import statistics
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence, TextIO
 
 from .config import REFERENCE_PRECISION, Config
 
@@ -48,6 +50,15 @@ class Result:
     def record(self) -> dict[str, Any]:
         """Values keyed by CSV/JSON column name, in column order."""
         return {f.metadata.get("name") or f.name: getattr(self, f.name) for f in fields(self)}
+
+    @classmethod
+    def from_record(cls, record: dict[str, Any]) -> Result:
+        """The inverse of `record`, for rows read back from a results JSON."""
+        return cls(**{f.name: record.get(f.metadata.get("name") or f.name) for f in fields(cls)})
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return self.model, self.precision, self.dataset
 
 
 # Averaged over datasets in the summary: quality, fidelity and the speedup over fp32.
@@ -119,17 +130,37 @@ def _format(value: object) -> str:
     return str(value)
 
 
-def write_results(results: Sequence[Result], config: Config, environment: dict[str, Any], out_dir: Path,
-                  started: datetime, datasets: Sequence[dict[str, Any]] = ()) -> tuple[Path, Path]:
-    """Write `benchmark_<started>.csv` (one row per model, precision and dataset) and `.json` (also the
-    configuration, the machine, what each dataset held, and the summary over datasets)."""
-    stem = out_dir / f"benchmark_{started:%Y%m%d-%H%M%S}"
+def run_stem(out_dir: Path, started: datetime) -> Path:
+    """The path, without suffix, shared by a run's .csv, .json and .log files."""
+    return out_dir / f"benchmark_{started:%Y%m%d-%H%M%S}"
+
+
+def write_results(results: Sequence[Result], config: Config, environment: dict[str, Any], stem: Path,
+                  datasets: Sequence[dict[str, Any]] = (), resumed_sessions: Sequence[dict[str, Any]] = ()
+                  ) -> tuple[Path, Path]:
+    """Write `<stem>.csv` (one row per model, precision and dataset) and `<stem>.json` (also the
+    configuration, the machine, what each dataset held, and the summary over datasets). `environment` is
+    the machine the run started on; `resumed_sessions` the machines of later sessions that continued it.
+
+    Each file is written to a temporary name and then renamed over the old one, so a run killed while
+    saving leaves the previous complete file, never a truncated one."""
     csv_path, json_path = stem.with_suffix(".csv"), stem.with_suffix(".json")
-    with csv_path.open("w", newline="", encoding="utf-8") as f:
+    with _replacing(csv_path, newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(Result("", "", "", "").record()))
         writer.writeheader()
         writer.writerows(r.record() for r in results)
-    payload = {"args": asdict(config), "environment": environment, "datasets": list(datasets),
-               "summary": summarize(results), "results": [r.record() for r in results]}
-    json_path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    payload = {"args": asdict(config), "environment": environment, "resumed_sessions": list(resumed_sessions),
+               "datasets": list(datasets), "summary": summarize(results), "results": [r.record() for r in results]}
+    with _replacing(json_path) as f:
+        f.write(json.dumps(payload, indent=2, default=str))
     return csv_path, json_path
+
+
+@contextmanager
+def _replacing(path: Path, newline: str | None = None) -> Iterator[TextIO]:
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("w", newline=newline, encoding="utf-8") as f:
+        yield f
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temporary, path)

@@ -18,6 +18,7 @@ import numpy as np
 
 from .config import Config
 from .dataset_catalog import DatasetSpec, find_dataset
+from .runlog import log
 
 
 @dataclass(frozen=True)
@@ -74,7 +75,7 @@ def load_evaluation_sets(config: Config) -> list[EvaluationSet]:
     sets = []
     for key in config.run_datasets:
         spec = find_dataset(key)
-        print(f"Loading {key} ({spec.hf_id}, {spec.split}) ...", flush=True)
+        log(f"Loading {key} ({spec.hf_id}, {spec.split}) ...")
         sets.append(load_catalog_set(spec, config))
     if config.data is not None:
         pairs = read_jsonl(config.data, pair_limit(config))

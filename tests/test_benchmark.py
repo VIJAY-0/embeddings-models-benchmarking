@@ -3,7 +3,9 @@
 import numpy as np
 import pytest
 
-from embedding_bench.benchmark import latency_ms, measure, run_benchmark, throughput
+from embedding_bench import benchmark
+from embedding_bench.benchmark import encode_with_progress, latency_ms, measure, run_benchmark, throughput
+from embedding_bench.checkpoint import ReferenceStore
 from embedding_bench.config import Config
 from embedding_bench.data import EvaluationSet
 from embedding_bench.model import EmbeddingModel
@@ -101,6 +103,15 @@ def test_a_small_corpus_is_encoded_only_for_the_timing():
     assert model.document_batches == [4, 4, 4]
 
 
+def test_encoding_with_progress_keeps_order_and_reports(monkeypatch, capsys):
+    monkeypatch.setattr(benchmark, "PROGRESS_CHUNK", 3)
+    model, texts = FakeModel(), [f"d{i}" for i in range(8)]
+    embeddings = encode_with_progress(model.encode_documents, texts, "documents", clock=FakeClock(60.0))
+    assert model.document_batches == [3, 3, 2]
+    np.testing.assert_array_equal(embeddings, FakeModel().encode_documents(texts))
+    assert "documents: 8/8" in capsys.readouterr().out
+
+
 class TestRunBenchmark:
     CONFIG = Config(models=("good", "broken"), precisions=("bf16",), device="cpu", repeats=1, latency_queries=2)
 
@@ -123,6 +134,39 @@ class TestRunBenchmark:
         assert good_bf16.error is None and good_bf16.size_ratio == pytest.approx(0.5)
         assert good_bf16.cos_mean_vs_fp32 < 1.0  # compared with the fp32 reference on the same dataset
         assert all(r.error == "RuntimeError: cannot load" and r.ndcg_at_10 is None for r in results[4:])
+
+    def test_continuing_skips_finished_rows_and_reruns_the_rest(self, monkeypatch):
+        loads = []
+        monkeypatch.setattr(EmbeddingModel, "load", staticmethod(
+            lambda name, precision, config: loads.append((name, precision)) or FakeModel()))
+        config = Config(models=("good",), precisions=("bf16",), device="cpu", repeats=1, latency_queries=2)
+        evaluations = [_evaluation("x"), _evaluation("y")]
+        first = run_benchmark(config, evaluations)
+
+        loads.clear()
+        finished = [first[0], first[1], first[2]]  # the session stopped before ("good", "bf16", "y")
+        results = run_benchmark(config, evaluations, finished=finished)
+
+        assert loads == [("good", "bf16")]  # fp32 is complete, so it is not even loaded
+        assert [r.key for r in results] == [r.key for r in first]  # in run order
+        assert results[:3] == finished
+
+    def test_a_later_session_compares_with_the_fp32_reference_kept_on_disk(self, tmp_path):
+        config = Config(models=("good",), precisions=("bf16",), device="cpu", repeats=1, latency_queries=2)
+        store = ReferenceStore(tmp_path / "refs")
+        stop = RuntimeError("session lost")
+
+        def save_until_fp32_is_done(results):
+            if len(results) == 1:
+                raise stop
+        with pytest.raises(RuntimeError):
+            run_benchmark(config, [_evaluation("x")], on_result=save_until_fp32_is_done, references=store)
+        fp32 = Result("good", "fp32", "x", "cpu", size_mb=100.0, docs_per_sec=1.0)
+
+        [_, bf16] = run_benchmark(config, [_evaluation("x")], finished=[fp32], references=store)
+
+        assert bf16.cos_mean_vs_fp32 < 1.0 and bf16.top10_overlap_vs_fp32 == 1.0
+        assert not (tmp_path / "refs").exists()  # deleted once the model is done
 
     def test_a_failing_dataset_does_not_stop_the_others(self):
         bad = EvaluationSet("bad", queries=["q99"], documents=["d0"], relevant=[{0: 1}])  # "q99" cannot be embedded
