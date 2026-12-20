@@ -69,3 +69,17 @@ def test_every_precision_has_a_load_dtype():
 def test_int8_refuses_gpu_before_loading_anything():
     with pytest.raises(RuntimeError, match="only runs on CPU"):
         EmbeddingModel.load("org/never-downloaded", "int8", Config(device="cuda:0"))
+
+
+def test_count_tokens_truncates_to_max_seq_length():
+    from types import SimpleNamespace
+
+    calls = {}
+
+    def tokenizer(texts, **kwargs):
+        calls.update(kwargs)
+        return {"input_ids": [[1, 2, 3] for _ in texts]}
+
+    model = EmbeddingModel(SimpleNamespace(tokenizer=tokenizer, max_seq_length=256), batch_size=4)
+    assert model.count_tokens(["a", "bb"]) == 6
+    assert calls["truncation"] is True and calls["max_length"] == 256 and calls["padding"] is False

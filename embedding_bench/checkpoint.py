@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 # The settings that decide what a row measures; a run can only be continued with the same values.
 RUN_SETTINGS = ("models", "precisions", "device", "datasets", "data", "max_queries", "max_docs", "timing_docs",
-                "max_seq_length", "batch_size", "repeats", "latency_queries", "seed")
+                "max_seq_length", "batch_size", "repeats", "latency_queries", "concurrency", "hourly_cost", "seed")
 
 
 @dataclass

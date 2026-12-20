@@ -3,9 +3,12 @@
 Benchmarks sentence-embedding models at fp32, fp16, bf16 and int8 precision, on CPU or on an NVIDIA GPU.
 For each model, precision and dataset it reports:
 
-- **Speed:** documents per second and single-query latency
+- **Speed:** documents per second (median of repeats, with its standard deviation) and tokens per second
+- **Serving:** single-query latency p50 and p95, and queries per second at `--concurrency` concurrent clients
+- **Memory:** peak GPU memory used while measuring the dataset
 - **Size:** serialized state_dict size, and the ratio to fp32
-- **Retrieval quality:** nDCG@10, recall@1/5/10 and MRR@10, on nine published retrieval benchmarks (see [Datasets](#datasets))
+- **Cost:** USD per million documents and per thousand queries, with `--hourly-cost`
+- **Retrieval quality:** nDCG@10, recall@1/5/10 and MRR@10 with 95% bootstrap confidence intervals over queries, on nine published retrieval benchmarks (see [Datasets](#datasets))
 - **Fidelity:** cosine similarity of document embeddings to fp32, and top-10 overlap with fp32
 
 It also reports the mean over datasets for each model and precision.
@@ -27,7 +30,7 @@ By default every model in the catalog is benchmarked. Pick some with `--models <
 - `--download-only` downloads the models and the datasets, then exits, for example to fetch everything before a long GPU session. All five models are public, so no Hugging Face token is needed.
 - Any other Hugging Face id or local folder also works with `--models`.
 - Queries and documents are encoded with each model's own `query` / `document` prompts, as the model cards prescribe for retrieval.
-- The two NVIDIA models run code from their Hugging Face repos (`trust_remote_code`). Both are pinned to the commit whose code was reviewed, in [embedding_bench/catalog.py](embedding_bench/catalog.py).
+- Every catalog model is pinned to the commit whose files were reviewed, in [embedding_bench/catalog.py](embedding_bench/catalog.py). The two NVIDIA models run code from their Hugging Face repos (`trust_remote_code`).
 - `nemotron-8b`'s own code no longer makes attention bidirectional with transformers 4.53 or newer, so it would silently produce wrong embeddings. The benchmark replaces its forward pass with a fixed one ([embedding_bench/bidirectional.py](embedding_bench/bidirectional.py)). The fix is tested to match NVIDIA's own implementation in `nemotron-1b`.
 - The NVIDIA models have their own licenses. Check them before using the models for anything beyond benchmarking.
 
@@ -49,6 +52,8 @@ Options:
 - `--models qwen3-0.6b nemotron-1b`: run only some models. `--list-models` shows the catalog.
 - `--datasets scifact fiqa`: run only some datasets. `--list-datasets` shows them.
 - `--device cpu` or `--device cuda:1`: choose the device. The default, `auto`, uses the first CUDA GPU, then Apple MPS, else CPU.
+- `--hourly-cost 1.86`: hourly price of the machine in USD, to fill the cost columns ($/1M documents and $/1k queries). Default: no cost columns.
+- `--concurrency 8`: concurrent query clients for the QPS measurement (default: 8).
 - `--skip-install`: reuse an existing `.venv` as it is.
 - `--torch-index https://download.pytorch.org/whl/cu134`: use a different CUDA build of torch. The default is cu132.
 - Any `embedding_bench` option is passed through, for example `--max-queries 200 --precisions fp16`.
@@ -62,7 +67,7 @@ Options:
    sudo apt-get install -y python3.12-venv      # if venv creation fails
    cd embeddings-models-benchmarking
    python3 scripts/run_benchmark.py --download-only          # optional: install and fetch the models and datasets first
-   nohup python3 scripts/run_benchmark.py > run.log 2>&1 &   # keeps running if SSH disconnects
+   nohup python3 scripts/run_benchmark.py --hourly-cost 1.86 > run.log 2>&1 &  # keeps running if SSH disconnects
    tail -f run.log
    ```
 
@@ -169,7 +174,11 @@ How they are evaluated:
 - **Sampling.** Up to `--max-queries` judged queries (default 1,000) are drawn at random with `--seed`. The corpus holds every document relevant to them, plus distractors drawn at random from the rest, up to `--max-docs` documents (default 10,000). SciFact, NFCorpus and ArguAna fit whole. `--max-docs 0` uses the whole corpus, which is realistic only for the smaller collections. For `nq`, the answers of 10,000 sampled pairs form the corpus, with identical answers merged, and 1,000 of those pairs give the queries.
 - **Metrics** follow BEIR and MTEB (as trec_eval computes them). nDCG@10 is the headline number on the MTEB leaderboard; it uses the relevance grade as the gain. recall@k is the fraction of a query's relevant documents that are in its top k, so it stays below 1 when a query has more than k relevant documents (NFCorpus has about 38 per query). MRR@10 is also reported. With one relevant document per query, as in `nq`, recall@k is the hit rate.
 - **ArguAna** queries are arguments that are also in its corpus. As in BEIR, a query's own text is never retrieved for it.
-- **Speed** is timed on `--timing-docs` documents of each corpus (default 1,000; a random sample), `--repeats` times. Quality uses one encode of the whole sampled corpus.
+- **Speed** is timed on `--timing-docs` documents of each corpus (default 1,000; a random sample), `--repeats` times. The throughput is the median rate over the repeats, and its standard deviation is reported; tokens per second counts the tokens the tokenizer produces after truncation. Quality uses one encode of the whole sampled corpus.
+- **Serving.** Single-query latency is measured one query at a time over up to `--latency-queries` queries (default 100) and reported as p50 and p95. QPS is measured with `--concurrency` clients (default 8) sending one query each in a closed loop; the reported latency percentiles are from the single-client run.
+- **Confidence intervals** are 95% percentile bootstrap intervals over queries (1,000 resamples, seeded with `--seed`): the half-width that should be added and subtracted around the mean.
+- **Cost** is derived from speed and `--hourly-cost`: cost per million documents from the measured document throughput, and cost per thousand queries from the p50 single-query latency. Values are in USD.
+- **Peak GPU memory** is the highest CUDA allocation during the dataset's measurement (weights and activations); empty on CPU and MPS.
 - **These are not leaderboard numbers.** They compare models and precisions on identical data. They can be higher than on the MTEB leaderboard, because 10,000 documents with random distractors are easier than the full corpus. They can also be lower, because inputs are cut at 256 tokens (`--max-seq-length`), and every dataset uses the model's generic query prompt rather than a task-specific instruction.
 - **Cost.** The first run downloads about 5.4 GB of datasets, mostly MS MARCO (3.4 GB) and HotpotQA (1.8 GB). Preparing MS MARCO the first time takes several minutes; later runs read the cache. With the defaults, each model and precision encodes about 77,000 documents and 7,300 queries, plus 27,000 documents for timing. That is about 20 times the work of the earlier single-dataset benchmark. `--datasets`, `--max-docs` and `--repeats` make a run shorter.
 
@@ -187,9 +196,11 @@ embedding_bench/
   model.py         loading a model at a precision on a device; encoding; size
   bidirectional.py fix for nemotron-8b's attention
   data.py          evaluation sets: loading, qrels, sampling queries and corpus; your own JSONL pairs
-  metrics.py       nDCG@10, recall@k, MRR (BEIR definitions); fidelity to fp32
-  benchmark.py     timing and the models x precisions x datasets loop
-  results.py       result rows, ratios, mean over datasets, tables, CSV / JSON (rewritten after every row)
+  metrics.py       nDCG@10, recall@k, MRR (BEIR definitions) with bootstrap CIs; fidelity to fp32
+  timing.py        DocumentThroughput, SingleQueryLatency (p50/p95) and ConcurrentServing (QPS)
+  cost.py          cost per million documents and per thousand queries from speed and an hourly price
+  benchmark.py     measuring every variant on every dataset; the models x precisions x datasets loop
+  results.py       result rows, ratios, summary over datasets (means and peaks), tables, CSV / JSON (rewritten after every row)
   checkpoint.py    --resume: continuing a stopped run; fp32 references kept on disk meanwhile
   runlog.py        timestamped progress lines and the run's .log file
   environment.py   machine details stored with the results

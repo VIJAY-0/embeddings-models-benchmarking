@@ -1,57 +1,29 @@
-"""Running the benchmark: timing, and evaluating every model at every precision on every dataset."""
+"""Running the benchmark: measuring speed, serving, memory, quality and fidelity on every dataset."""
 
 from __future__ import annotations
 
 import gc
-import statistics
 import time
-from typing import TYPE_CHECKING, Callable, Protocol, Sequence
+from typing import TYPE_CHECKING, Callable, Sequence
 
 import numpy as np
 
 from .config import REFERENCE_PRECISION, Config
+from .cost import add_costs
 from .data import EvaluationSet
-from .metrics import Ranking, Reference, fidelity
+from .metrics import QualityMetrics, Ranking, Reference, fidelity
 from .results import Result, add_ratios
 from .runlog import duration, log
+from .timing import (ConcurrentServing, DocumentThroughput, Encoder, LatencySummary, ServingResult,
+                     SingleQueryLatency, ThroughputResult)
 
 if TYPE_CHECKING:
     from .checkpoint import ReferenceStore
     from .model import EmbeddingModel
 
-THROUGHPUT_WARMUP_DOCS = 32
-LATENCY_WARMUP_QUERIES = 5
 PROGRESS_CHUNK = 256  # texts encoded per call when progress is logged
 PROGRESS_SECONDS = 30  # at most one progress line this often
 Clock = Callable[[], float]
-
-
-class Encoder(Protocol):
-    def encode_queries(self, texts: list[str]) -> np.ndarray: ...
-    def encode_documents(self, texts: list[str]) -> np.ndarray: ...
-
-
-def throughput(model: Encoder, docs: list[str], repeats: int, clock: Clock = time.perf_counter) -> tuple[float, np.ndarray]:
-    """Median documents per second over `repeats` full encodes, and the embeddings of the last one."""
-    model.encode_documents(docs[:THROUGHPUT_WARMUP_DOCS])  # warm-up, not timed
-    durations = []
-    for _ in range(repeats):
-        start = clock()
-        embeddings = model.encode_documents(docs)
-        durations.append(clock() - start)
-    return len(docs) / statistics.median(durations), embeddings
-
-
-def latency_ms(model: Encoder, queries: list[str], sample_size: int, clock: Clock = time.perf_counter) -> float:
-    """Median milliseconds to encode one query at a time, over the first `sample_size` queries."""
-    sample = queries[:sample_size]
-    model.encode_queries(sample[:LATENCY_WARMUP_QUERIES])  # warm-up, not timed
-    durations = []
-    for query in sample:
-        start = clock()
-        model.encode_queries([query])
-        durations.append(clock() - start)
-    return statistics.median(durations) * 1000
 
 
 def encode_with_progress(encode: Callable[[list[str]], np.ndarray], texts: list[str], label: str,
@@ -86,27 +58,29 @@ def encode_with_progress(encode: Callable[[list[str]], np.ndarray], texts: list[
 
 def measure(model: Encoder, result: Result, evaluation: EvaluationSet, config: Config,
             reference: Reference | None) -> Reference:
-    """Fill `result` with speed, retrieval quality and fidelity to `reference` (the fp32 variant is its own
-    reference). Returns this variant's embeddings and ranking, which become the reference for fp32.
+    """Fill `result` with speed, serving, retrieval quality and fidelity to `reference` (the fp32 variant is
+    its own reference). Returns this variant's embeddings and ranking, which become the reference for fp32.
 
     Speed is timed on the first `timing_docs` documents (a random sample, as the corpus is shuffled), so
     it costs the same for every dataset; quality is measured on the whole corpus. The timed documents'
     embeddings are kept, so only the rest of the corpus is encoded again."""
     sample, rest = evaluation.documents[:config.timing_docs], evaluation.documents[config.timing_docs:]
-    log(f"    timing: {len(sample):,} documents x {config.repeats} ...")
-    result.docs_per_sec, sample_emb = throughput(model, sample, config.repeats)
-    result.latency_ms = latency_ms(model, evaluation.queries, config.latency_queries)
-    log(f"    {result.docs_per_sec:.1f} docs/s, latency {result.latency_ms:.1f} ms per query")
-    doc_emb = sample_emb
+    log(f"    timing: {len(sample):,} documents x {config.repeats}, "
+        f"{min(len(evaluation.queries), config.latency_queries)} queries per serving test ...")
+    throughput = DocumentThroughput(config.repeats).measure(model, sample)
+    latency = SingleQueryLatency(config.latency_queries).measure(model, evaluation.queries)
+    serving = ConcurrentServing(config.concurrency, config.latency_queries).measure(model, evaluation.queries)
+    _apply_timing(result, throughput, latency, serving)
+    log(f"    {_speed_text(result)}")
+    doc_emb = throughput.embeddings
     if rest:
-        doc_emb = np.concatenate([sample_emb, encode_with_progress(model.encode_documents, rest, "other documents")])
+        doc_emb = np.concatenate([throughput.embeddings,
+                                  encode_with_progress(model.encode_documents, rest, "other documents")])
     result.dim = int(doc_emb.shape[1])
 
     query_emb = encode_with_progress(model.encode_queries, evaluation.queries, "queries")
     ranking = Ranking.from_embeddings(query_emb, doc_emb, evaluation.relevant, excluded=evaluation.excluded)
-    result.ndcg_at_10 = ranking.ndcg_at(10)
-    result.recall_at_1, result.recall_at_5, result.recall_at_10 = (ranking.recall_at(k) for k in (1, 5, 10))
-    result.mrr_at_10 = ranking.mean_reciprocal_rank()
+    _apply_quality(result, ranking.quality(seed=config.seed))
 
     own = Reference(doc_emb, ranking)
     baseline = own if result.precision == REFERENCE_PRECISION else reference
@@ -114,6 +88,34 @@ def measure(model: Encoder, result: Result, evaluation: EvaluationSet, config: C
         f = fidelity(doc_emb, ranking, baseline)
         result.cos_mean_vs_fp32, result.cos_min_vs_fp32, result.top10_overlap_vs_fp32 = f.cos_mean, f.cos_min, f.top10_overlap
     return own
+
+
+def _apply_timing(result: Result, throughput: ThroughputResult, latency: LatencySummary,
+                  serving: ServingResult) -> None:
+    result.docs_per_sec = throughput.docs_per_sec
+    result.docs_per_sec_std = throughput.docs_per_sec_std
+    result.tokens_per_sec = throughput.tokens_per_sec
+    result.latency_p50_ms = latency.p50_ms
+    result.latency_p95_ms = latency.p95_ms
+    result.qps = serving.qps
+    result.concurrency = serving.concurrency
+
+
+def _apply_quality(result: Result, quality: QualityMetrics) -> None:
+    result.ndcg_at_10 = quality.ndcg_at_10
+    result.ndcg_at_10_ci95 = quality.ndcg_at_10_ci95
+    result.recall_at_1 = quality.recall_at_1
+    result.recall_at_5 = quality.recall_at_5
+    result.recall_at_10 = quality.recall_at_10
+    result.recall_at_10_ci95 = quality.recall_at_10_ci95
+    result.mrr_at_10 = quality.mrr_at_10
+    result.mrr_at_10_ci95 = quality.mrr_at_10_ci95
+
+
+def _speed_text(result: Result) -> str:
+    tokens = f", {result.tokens_per_sec:,.0f} tokens/s" if result.tokens_per_sec is not None else ""
+    return (f"{result.docs_per_sec:.1f} docs/s{tokens}, latency {result.latency_p50_ms:.1f} ms p50 / "
+            f"{result.latency_p95_ms:.1f} ms p95, {result.qps:.1f} qps at {result.concurrency} concurrent queries")
 
 
 def run_benchmark(config: Config, evaluations: Sequence[EvaluationSet],
@@ -127,7 +129,7 @@ def run_benchmark(config: Config, evaluations: Sequence[EvaluationSet],
     measured again. `references` keeps the fp32 references on disk, so a later session can still compare
     with them.
     """
-    from .device import free_memory
+    from .device import free_memory, peak_memory_mb, reset_peak_memory
     from .model import EmbeddingModel
 
     order = {key: i for i, key in enumerate((m, p, e.name) for m in config.models for p in config.run_precisions
@@ -142,6 +144,7 @@ def run_benchmark(config: Config, evaluations: Sequence[EvaluationSet],
         results.append(result)
         results.sort(key=lambda r: order[r.key])
         add_ratios(results)
+        add_costs(results, config.hourly_cost)
         if on_result is not None:
             on_result(results)
         took = f" in {duration(seconds)}" if seconds is not None else ""
@@ -174,14 +177,17 @@ def run_benchmark(config: Config, evaluations: Sequence[EvaluationSet],
                     if reference is None and precision != REFERENCE_PRECISION and references is not None:
                         reference = references.load(model_name, evaluation)
                     try:
+                        reset_peak_memory(config.device)
                         own = measure(model, result, evaluation, config, reference)
+                        result.peak_vram_mb = peak_memory_mb(config.device)
                         if precision == REFERENCE_PRECISION:
                             in_memory[evaluation.name] = own
                             if references is not None:
                                 references.save(model_name, evaluation, own)
                         fid = (f", top-10 overlap with fp32 {result.top10_overlap_vs_fp32:.4f}"
                                if precision != REFERENCE_PRECISION and result.top10_overlap_vs_fp32 is not None else "")
-                        log(f"  {evaluation.name}: nDCG@10 {result.ndcg_at_10:.4f}, recall@10 {result.recall_at_10:.4f}{fid}")
+                        log(f"  {evaluation.name}: nDCG@10 {result.ndcg_at_10:.4f} "
+                            f"+/- {result.ndcg_at_10_ci95:.4f} (95% CI), recall@10 {result.recall_at_10:.4f}{fid}")
                     except Exception as exc:  # e.g. out of GPU memory on long documents; try the next dataset
                         result.error = f"{type(exc).__name__}: {exc}"
                         log(f"  {evaluation.name}: FAILED: {result.error}")

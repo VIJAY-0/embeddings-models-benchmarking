@@ -98,6 +98,47 @@ class TestRankingMetrics:
         assert mine.top_k_overlap(reference) == pytest.approx(0.75)
 
 
+class TestQualityMetrics:
+    def _mixed_ranking(self):
+        # Query 0 retrieves its relevant document first; query 1's relevant document is not in its top 10.
+        return Ranking(np.array([[0, 1], [0, 1]]), [{0: 1}, {5: 1}])
+
+    def test_means_match_the_individual_metrics(self):
+        ranking = self._mixed_ranking()
+        quality = ranking.quality(seed=0)
+        assert quality.ndcg_at_10 == pytest.approx(ranking.ndcg_at(10))
+        assert quality.recall_at_1 == pytest.approx(ranking.recall_at(1))
+        assert quality.recall_at_5 == pytest.approx(ranking.recall_at(5))
+        assert quality.recall_at_10 == pytest.approx(ranking.recall_at(10))
+        assert quality.mrr_at_10 == pytest.approx(ranking.mean_reciprocal_rank())
+        assert quality.recall_at_1 == pytest.approx(0.5) and quality.recall_at_10 == pytest.approx(0.5)
+
+    def test_mixed_queries_have_a_positive_interval(self):
+        quality = self._mixed_ranking().quality(seed=0)
+        assert quality.ndcg_at_10_ci95 > 0
+        assert quality.recall_at_10_ci95 > 0
+        assert quality.mrr_at_10_ci95 > 0
+
+    def test_a_perfect_ranking_has_an_empty_interval(self):
+        ranking = Ranking(np.array([[0, 1, 2], [1, 0, 2], [2, 0, 1]]), _diagonal(3))
+        quality = ranking.quality(seed=0)
+        assert quality.ndcg_at_10_ci95 == 0.0 and quality.recall_at_10_ci95 == 0.0 and quality.mrr_at_10_ci95 == 0.0
+
+    def test_the_interval_is_reproducible_for_a_seed(self):
+        ranking = self._mixed_ranking()
+        assert ranking.quality(seed=7) == ranking.quality(seed=7)
+
+    def test_a_single_query_has_no_spread(self):
+        ranking = Ranking(np.array([[0, 1]]), [{0: 1}])
+        assert ranking.quality(seed=0).ndcg_at_10_ci95 == 0.0
+
+    def test_bootstrap_interval_brackets_the_mean(self):
+        samples = np.array([0.0, 1.0, 1.0, 1.0, 1.0])
+        half_width = metrics.bootstrap_ci95(samples, seed=0, resamples=2000)
+        assert 0 < half_width < 1
+        assert samples.mean() - half_width < samples.mean() < samples.mean() + half_width
+
+
 class TestFidelity:
     def test_identical_embeddings_are_perfect(self):
         emb = _unit(np.random.default_rng(0).normal(size=(5, 8)))

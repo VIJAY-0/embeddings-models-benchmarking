@@ -11,9 +11,11 @@ from embedding_bench.results import (Result, add_ratios, render_summary, render_
                                      write_results)
 
 EXPECTED_COLUMNS = [
-    "model", "precision", "dataset", "device", "dim", "size_mb", "size_ratio", "docs_per_sec", "speedup",
-    "latency_ms", "ndcg@10", "recall@1", "recall@5", "recall@10", "mrr@10", "cos_mean_vs_fp32",
-    "cos_min_vs_fp32", "top10_overlap_vs_fp32", "error",
+    "model", "precision", "dataset", "device", "dim", "size_mb", "size_ratio", "docs_per_sec", "docs_per_sec_std",
+    "tokens_per_sec", "speedup", "latency_p50_ms", "latency_p95_ms", "qps", "concurrency", "peak_vram_mb",
+    "cost_per_1m_docs_usd", "cost_per_1k_queries_usd", "ndcg@10", "ndcg@10_ci95", "recall@1", "recall@5",
+    "recall@10", "recall@10_ci95", "mrr@10", "mrr@10_ci95", "cos_mean_vs_fp32", "cos_min_vs_fp32",
+    "top10_overlap_vs_fp32", "error",
 ]
 
 
@@ -66,6 +68,17 @@ class TestSummary:
         assert row["datasets"] == "2/3"
         assert row["ndcg@10"] == pytest.approx(0.5)
         assert row["speedup"] is None
+
+    def test_serving_and_cost_are_averaged_and_peak_memory_is_maxed(self):
+        results = [_result("fp32", dataset="x"), _result("fp32", dataset="y")]
+        for result, qps, latency, cost, vram in zip(results, (10.0, 20.0), (4.0, 8.0), (0.2, 0.4), (1000.0, 3000.0)):
+            result.ndcg_at_10, result.qps, result.latency_p95_ms = 0.5, qps, latency
+            result.cost_per_1m_docs_usd, result.peak_vram_mb = cost, vram
+        [row] = summarize(results)
+        assert row["qps"] == pytest.approx(15.0)
+        assert row["latency_p95_ms"] == pytest.approx(6.0)
+        assert row["cost_per_1m_docs_usd"] == pytest.approx(0.3)
+        assert row["peak_vram_mb"] == 3000.0  # the peak over datasets, not the mean
 
     def test_one_row_per_model_and_precision_in_order(self):
         results = [_result(p, model=m, dataset=d) for m in ("a", "b") for p in ("fp32", "bf16") for d in ("x", "y")]

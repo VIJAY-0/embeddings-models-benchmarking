@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from embedding_bench.device import resolve_device
+from embedding_bench.device import peak_memory_mb, reset_peak_memory, resolve_device
 
 
 @pytest.fixture
@@ -74,3 +74,17 @@ class TestResolveDevice:
 
     def test_cpu_is_always_available(self):
         assert resolve_device("cpu") == "cpu"
+
+
+class TestPeakMemory:
+    def test_unavailable_off_cuda(self):
+        assert peak_memory_mb("cpu") is None and peak_memory_mb("mps") is None
+        reset_peak_memory("cpu")  # does nothing
+
+    def test_reads_the_cuda_peak_in_megabytes(self, monkeypatch):
+        monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device: 2048 * 10**6)
+        reset = []
+        monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", reset.append)
+        reset_peak_memory("cuda:0")
+        assert reset == ["cuda:0"]
+        assert peak_memory_mb("cuda:0") == pytest.approx(2048.0)

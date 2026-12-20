@@ -30,8 +30,9 @@ Default datasets: every dataset in the catalog (see --list-datasets): MS MARCO, 
 HotpotQA, FiQA, SciFact, NFCorpus, SCIDOCS, ArguAna and Quora, downloaded from Hugging Face on first use.
 Each is sampled to at most --max-queries queries and --max-docs documents.
 Queries and documents are encoded with each model's own "query" / "document" prompts.
-Reports speed, size, retrieval quality (nDCG@10, recall@k, MRR@10) and fidelity to fp32, per dataset,
-and the mean over datasets.
+Reports size, speed (documents/s and tokens/s), serving (p50/p95 single-query latency, QPS at --concurrency),
+peak GPU memory, cost (with --hourly-cost), retrieval quality (nDCG@10, recall@k, MRR@10, each with a 95%
+confidence interval over queries) and fidelity to fp32, per dataset, and the mean over datasets.
 """
 
 EPILOG = """\
@@ -40,6 +41,7 @@ examples:
   python -m embedding_bench --datasets scifact nfcorpus --max-queries 200 --repeats 1
   python -m embedding_bench --models qwen3-0.6b nemotron-1b
   python -m embedding_bench --device cuda --precisions fp16 bf16
+  python -m embedding_bench --device cuda --hourly-cost 1.86 --concurrency 16
   python -m embedding_bench --device cpu --models BAAI/bge-small-en-v1.5 --precisions int8
   python -m embedding_bench --data my_pairs.jsonl   # {"query": ..., "document": ...} per line
   python -m embedding_bench --datasets all --data my_pairs.jsonl   # the catalog datasets and your own
@@ -67,11 +69,17 @@ def build_parser() -> argparse.ArgumentParser:
                    help="documents per dataset: every relevant document plus random distractors up to this "
                         "many; 0 for the whole corpus, realistic only for the small ones (default: 10000)")
     p.add_argument("--timing-docs", type=int, default=1000,
-                   help="documents per dataset whose encoding is timed for docs/s (default: 1000)")
+                   help="documents per dataset whose encoding is timed for docs/s and tokens/s (default: 1000)")
     p.add_argument("--max-seq-length", type=int, default=256, help="truncate inputs to this many tokens")
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--repeats", type=int, default=3, help="timing repeats for document encoding (median reported)")
-    p.add_argument("--latency-queries", type=int, default=100, help="queries used for single-item latency")
+    p.add_argument("--latency-queries", type=int, default=100,
+                   help="queries used for p50/p95 latency and the concurrent serving test (default: 100)")
+    p.add_argument("--concurrency", type=int, default=8,
+                   help="concurrent query clients for the QPS measurement (default: 8)")
+    p.add_argument("--hourly-cost", type=float, default=None, metavar="USD",
+                   help="hourly price of the machine in USD, to fill the cost columns "
+                        "(for example 1.86 for g6e.xlarge; default: no cost columns)")
     p.add_argument("--threads", type=int, default=None, help="torch CPU thread count (default: torch's choice)")
     p.add_argument("--cache-dir", type=Path, default=PROJECT_ROOT / "models",
                    help="where models are downloaded, one folder per model (default: models/)")
@@ -97,6 +105,7 @@ def parse_config(argv: Sequence[str] | None = None) -> tuple[Config, argparse.Na
             data=args.data, max_queries=args.max_queries, max_docs=args.max_docs or None,
             timing_docs=args.timing_docs, max_seq_length=args.max_seq_length,
             batch_size=args.batch_size, repeats=args.repeats, latency_queries=args.latency_queries,
+            concurrency=args.concurrency, hourly_cost=args.hourly_cost,
             threads=args.threads, cache_dir=args.cache_dir, out_dir=args.out_dir, seed=args.seed,
         )
     except ValueError as exc:
@@ -185,6 +194,8 @@ def _run(config: Config, stem: Path, previous) -> int:
     print(f"models: {' '.join(config.models)}")
     print(f"precisions: {' '.join(config.precisions)}")
     print(f"datasets: {' '.join(config.run_datasets + ([str(config.data)] if config.data else []))}")
+    if config.hourly_cost is not None:
+        print(f"hourly cost: ${config.hourly_cost:g}/h, concurrency for QPS: {config.concurrency}")
     print(f"results: {stem}.csv / .json (saved after every row), log: {stem}.log", flush=True)
 
     if (status := download(config)) != 0:  # after the device check, so a bad --device fails first

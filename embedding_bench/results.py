@@ -1,6 +1,7 @@
 """One result row per model, precision and dataset; a summary over datasets; writing tables, CSV and JSON.
 
-The fields of `Result` are the output columns, in order. A field's CSV/JSON name and its shorter
+The fields of `Result` are the output columns, in order: model and variant, size, speed and serving,
+memory, cost, retrieval quality, fidelity and any error. A field's CSV/JSON name and its shorter
 console label default to the field name and can be overridden with `column(...)`.
 """
 
@@ -31,17 +32,33 @@ class Result:
     precision: str
     dataset: str
     device: str
+    # Size of the weights
     dim: int | None = None
     size_mb: float | None = None
     size_ratio: float | None = None
+    # Speed: document encoding and single-query / concurrent serving
     docs_per_sec: float | None = None
+    docs_per_sec_std: float | None = None
+    tokens_per_sec: float | None = None
     speedup: float | None = None
-    latency_ms: float | None = None
+    latency_p50_ms: float | None = None
+    latency_p95_ms: float | None = None
+    qps: float | None = None
+    concurrency: int | None = None  # concurrent query clients used for qps
+    peak_vram_mb: float | None = None  # CUDA only; None on CPU and MPS
+    # Cost at the configured hourly price
+    cost_per_1m_docs_usd: float | None = None
+    cost_per_1k_queries_usd: float | None = None
+    # Retrieval quality over queries, with 95% bootstrap confidence intervals
     ndcg_at_10: float | None = column("ndcg@10")
+    ndcg_at_10_ci95: float | None = column("ndcg@10_ci95")
     recall_at_1: float | None = column("recall@1")
     recall_at_5: float | None = column("recall@5")
     recall_at_10: float | None = column("recall@10")
+    recall_at_10_ci95: float | None = column("recall@10_ci95")
     mrr_at_10: float | None = column("mrr@10")
+    mrr_at_10_ci95: float | None = column("mrr@10_ci95")
+    # Fidelity to the fp32 reference
     cos_mean_vs_fp32: float | None = column(label="cos_mean")
     cos_min_vs_fp32: float | None = column(label="cos_min")
     top10_overlap_vs_fp32: float | None = column(label="top10_ovl")
@@ -61,8 +78,14 @@ class Result:
         return self.model, self.precision, self.dataset
 
 
-# Averaged over datasets in the summary: quality, fidelity and the speedup over fp32.
-SUMMARY_FIELDS = ("ndcg_at_10", "recall_at_10", "mrr_at_10", "speedup", "cos_mean_vs_fp32", "top10_overlap_vs_fp32")
+# Averaged over datasets in the summary.
+SUMMARY_MEAN_FIELDS = (
+    "ndcg_at_10", "recall_at_10", "mrr_at_10", "cos_mean_vs_fp32", "top10_overlap_vs_fp32",
+    "speedup", "docs_per_sec", "tokens_per_sec", "latency_p50_ms", "latency_p95_ms", "qps",
+    "cost_per_1m_docs_usd", "cost_per_1k_queries_usd",
+)
+# Peaks over datasets in the summary.
+SUMMARY_MAX_FIELDS = ("peak_vram_mb",)
 
 
 def add_ratios(results: Sequence[Result]) -> None:
@@ -78,8 +101,8 @@ def add_ratios(results: Sequence[Result]) -> None:
 
 
 def summarize(results: Sequence[Result]) -> list[dict[str, Any]]:
-    """Per model and precision, the mean of each summary metric over the datasets where it was measured.
-    `datasets` counts them ("7/9"): a mean over fewer datasets is not comparable with the others."""
+    """Per model and precision, the mean (and peak) of each summary metric over the datasets where it was
+    measured. `datasets` counts them ("7/9"): a summary over fewer datasets is not comparable."""
     groups: dict[tuple[str, str], list[Result]] = {}
     for r in results:
         groups.setdefault((r.model, r.precision), []).append(r)
@@ -87,9 +110,12 @@ def summarize(results: Sequence[Result]) -> list[dict[str, Any]]:
     for (model, precision), group in groups.items():
         measured = [r for r in group if r.ndcg_at_10 is not None]
         row: dict[str, Any] = {"model": model, "precision": precision, "datasets": f"{len(measured)}/{len(group)}"}
-        for name in SUMMARY_FIELDS:
+        for name in SUMMARY_MEAN_FIELDS:
             values = [getattr(r, name) for r in measured if getattr(r, name) is not None]
             row[_column_name(name)] = statistics.fmean(values) if values else None
+        for name in SUMMARY_MAX_FIELDS:
+            values = [getattr(r, name) for r in measured if getattr(r, name) is not None]
+            row[_column_name(name)] = max(values) if values else None
         rows.append(row)
     return rows
 

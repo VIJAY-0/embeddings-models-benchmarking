@@ -37,10 +37,17 @@ class TestConfig:
             Config(precisions=("fp8",))
 
     @pytest.mark.parametrize("field", ["max_queries", "max_docs", "timing_docs", "batch_size", "repeats",
-                                       "latency_queries", "max_seq_length"])
+                                       "latency_queries", "max_seq_length", "concurrency"])
     def test_rejects_non_positive_sizes(self, field):
         with pytest.raises(ValueError, match=field):
             Config(**{field: 0})
+
+    def test_serving_and_cost_defaults(self):
+        config = Config()
+        assert config.concurrency == 8 and config.hourly_cost is None
+        assert Config(hourly_cost=0.0).hourly_cost == 0.0
+        with pytest.raises(ValueError, match="hourly_cost"):
+            Config(hourly_cost=-1.0)
 
     def test_datasets_default_to_all_or_to_none_with_own_file(self, tmp_path):
         assert Config().run_datasets == list(DEFAULT_DATASETS)
@@ -73,6 +80,11 @@ class TestParseConfig:
         assert config.out_dir == tmp_path
         assert config.device == "auto"
 
+    def test_serving_and_cost_flags(self):
+        config, _ = parse_config(["--concurrency", "4", "--hourly-cost", "1.86"])
+        assert config.concurrency == 4
+        assert config.hourly_cost == 1.86
+
     def test_aliases_expand_and_precisions_follow_the_device(self):
         config, _ = parse_config(["--models", "qwen3-0.6b", "--device", "cuda:0"])
         assert config.models == ("Qwen/Qwen3-Embedding-0.6B",)
@@ -91,7 +103,8 @@ class TestParseConfig:
         assert args.download_only and args.list_models and args.list_datasets
 
     @pytest.mark.parametrize("argv", [["--device", "gpu"], ["--threads", "0"], ["--precisions", "fp8"],
-                                      ["--datasets", "nope"], ["--max-docs", "-1"]])
+                                      ["--datasets", "nope"], ["--max-docs", "-1"], ["--concurrency", "0"],
+                                      ["--hourly-cost", "-1"]])
     def test_invalid_values_exit_with_usage_error(self, argv):
         with pytest.raises(SystemExit):
             parse_config(argv)

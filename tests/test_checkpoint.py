@@ -50,6 +50,12 @@ def test_other_settings_are_reported(tmp_path):
     assert settings_differences(replace(CONFIG, cache_dir=tmp_path, threads=2), previous) == []  # not run settings
 
 
+def test_serving_and_cost_settings_are_reported(tmp_path):
+    previous = load_previous(_save_run(tmp_path / "run"))
+    differences = settings_differences(replace(CONFIG, concurrency=4, hourly_cost=1.86), previous)
+    assert differences == ["concurrency: 8 -> 4", "hourly_cost: None -> 1.86"]
+
+
 class TestReferenceStore:
     def _evaluation(self, documents=("d0", "d1", "d2")):
         return EvaluationSet("scifact", queries=["q0", "q1"], documents=list(documents), relevant=[{0: 1}, {1: 2}])

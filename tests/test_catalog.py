@@ -24,10 +24,9 @@ def test_aliases_are_unique():
     assert len(set(aliases)) == len(aliases)
 
 
-def test_remote_code_models_are_pinned_to_a_commit():
+def test_every_catalog_model_is_pinned_to_a_commit():
     for spec in CATALOG:
-        if spec.trust_remote_code:
-            assert spec.revision and len(spec.revision) == 40, spec.hf_id
+        assert spec.revision and len(spec.revision) == 40, spec.hf_id
 
 
 @pytest.mark.parametrize("name", [

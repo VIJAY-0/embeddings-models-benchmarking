@@ -41,7 +41,9 @@ class Config:
     max_seq_length: int = 256
     batch_size: int = 32
     repeats: int = 3
-    latency_queries: int = 100
+    latency_queries: int = 100  # queries used for the p50/p95 latency and the serving load test
+    concurrency: int = 8  # concurrent query clients for the QPS measurement
+    hourly_cost: float | None = None  # USD per hour of the machine; None: no cost columns
     threads: int | None = None
     cache_dir: Path = PROJECT_ROOT / "models"
     out_dir: Path = PROJECT_ROOT / "results"
@@ -59,11 +61,14 @@ class Config:
             find_dataset(key)  # raises for an unknown key
         if not self.run_datasets and self.data is None:
             raise ValueError("at least one dataset is required")
-        for name in ("max_queries", "timing_docs", "max_seq_length", "batch_size", "repeats", "latency_queries"):
+        for name in ("max_queries", "timing_docs", "max_seq_length", "batch_size", "repeats", "latency_queries",
+                     "concurrency"):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be >= 1, got {getattr(self, name)}")
         if self.max_docs is not None and self.max_docs < 1:
             raise ValueError(f"max_docs must be >= 1 (or None for the whole corpus), got {self.max_docs}")
+        if self.hourly_cost is not None and self.hourly_cost < 0:
+            raise ValueError(f"hourly_cost must be >= 0, got {self.hourly_cost}")
         if self.threads is not None and self.threads < 1:
             raise ValueError(f"threads must be >= 1, got {self.threads}")
 

@@ -6,7 +6,6 @@ Any other Hugging Face id or local folder still works; it is loaded with default
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Mapping
 
 
@@ -15,8 +14,8 @@ class ModelSpec:
     hf_id: str
     alias: str
     params_billion: float
-    # Commit to download. Pinned for models that run code from their repo (trust_remote_code),
-    # so the code that runs is the code that was reviewed.
+    # Commit to download. Every catalog model is pinned, so a later upload cannot change what is
+    # benchmarked (repo code also runs from this commit for trust_remote_code models).
     revision: str | None = None
     trust_remote_code: bool = False
     model_kwargs: Mapping[str, Any] = field(default_factory=dict)  # for transformers' from_pretrained
@@ -30,9 +29,12 @@ class ModelSpec:
 
 
 CATALOG: tuple[ModelSpec, ...] = (
-    ModelSpec("Qwen/Qwen3-Embedding-0.6B", "qwen3-0.6b", 0.6),
-    ModelSpec("Qwen/Qwen3-Embedding-4B", "qwen3-4b", 4.0),
-    ModelSpec("Qwen/Qwen3-Embedding-8B", "qwen3-8b", 7.6),
+    ModelSpec("Qwen/Qwen3-Embedding-0.6B", "qwen3-0.6b", 0.6,
+              revision="97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"),
+    ModelSpec("Qwen/Qwen3-Embedding-4B", "qwen3-4b", 4.0,
+              revision="5cf2132abc99cad020ac570b19d031efec650f2b"),
+    ModelSpec("Qwen/Qwen3-Embedding-8B", "qwen3-8b", 7.6,
+              revision="1d8ad4ca9b3dd8059ad90a75d4983776a23d44af"),
     ModelSpec(
         "nvidia/llama-nemotron-embed-1b-v2", "nemotron-1b", 1.2,
         revision="113abe4acafa848e77ead9c0623205e511932348",
@@ -56,7 +58,7 @@ CATALOG: tuple[ModelSpec, ...] = (
 def find_spec(model: str) -> ModelSpec | None:
     """The catalog entry for an alias, a Hugging Face id, or a local folder named after the repo."""
     key = model.strip().rstrip("/\\")
-    folder_name = Path(key).name.lower()
+    folder_name = key.replace("\\", "/").rsplit("/", 1)[-1].lower()
     for spec in CATALOG:
         if key.lower() in (spec.alias, spec.hf_id.lower()) or folder_name == spec.repo_name.lower():
             return spec

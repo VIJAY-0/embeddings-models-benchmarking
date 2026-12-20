@@ -70,6 +70,14 @@ class EmbeddingModel:
                                 normalize_embeddings=True, show_progress_bar=False)
         return embeddings.float().cpu().numpy()
 
+    def count_tokens(self, texts: list[str]) -> int:
+        """Total tokens in `texts` after truncation to max_seq_length, as the model's tokenizer counts them."""
+        encoded = self._network.tokenizer(
+            texts, add_special_tokens=True, truncation=True,
+            max_length=self._network.max_seq_length, padding=False,
+        )
+        return sum(len(ids) for ids in encoded["input_ids"])
+
     def size_mb(self) -> float:
         """Size of the serialized state_dict in MB (10^6 bytes). The bytes are counted as torch.save
         writes them rather than kept, so an 8B model needs no extra 30 GB just to be measured."""

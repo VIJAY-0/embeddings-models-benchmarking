@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from embedding_bench import benchmark
-from embedding_bench.benchmark import encode_with_progress, latency_ms, measure, run_benchmark, throughput
+from embedding_bench.benchmark import encode_with_progress, measure, run_benchmark
 from embedding_bench.checkpoint import ReferenceStore
 from embedding_bench.config import Config
 from embedding_bench.data import EvaluationSet
@@ -33,6 +33,9 @@ class FakeModel:
     def encode_queries(self, texts):
         return self._embed(texts)
 
+    def count_tokens(self, texts):
+        return sum(len(text) for text in texts)
+
     def size_mb(self):
         return 100.0 if self.noise == 0 else 50.0
 
@@ -53,26 +56,21 @@ def _evaluation(name="s", n=4, extra_docs=0):
     return EvaluationSet.from_pairs(name, pairs, num_queries=n)
 
 
-def test_throughput_is_documents_over_median_duration():
-    rate, embeddings = throughput(FakeModel(), [f"d{i}" for i in range(4)], repeats=3, clock=FakeClock(0.5))
-    assert rate == pytest.approx(4 / 0.5)
-    assert embeddings.shape == (4, 16)
-
-
-def test_latency_is_median_milliseconds():
-    assert latency_ms(FakeModel(), ["q1", "q2", "q3"], sample_size=3, clock=FakeClock(0.5)) == pytest.approx(500.0)
-
-
 CONFIG = Config(repeats=1, latency_queries=2)
 
 
-def test_fp32_measures_quality_and_is_its_own_reference():
+def test_fp32_measures_quality_serving_and_is_its_own_reference():
     result = Result("m", "fp32", "s", "cpu")
     reference = measure(FakeModel(), result, _evaluation(), CONFIG, reference=None)
     assert result.dim == 16
     assert result.ndcg_at_10 == pytest.approx(1.0)
+    assert result.ndcg_at_10_ci95 == 0.0  # every query scores 1.0, so the interval is empty
     assert result.recall_at_1 == 1.0 and result.mrr_at_10 == 1.0
     assert result.cos_mean_vs_fp32 == pytest.approx(1.0) and result.top10_overlap_vs_fp32 == 1.0
+    assert result.docs_per_sec > 0 and result.docs_per_sec_std is None  # repeats=1
+    assert result.tokens_per_sec > 0  # FakeModel: 2 tokens per document
+    assert result.latency_p50_ms > 0 and result.latency_p95_ms >= result.latency_p50_ms
+    assert result.qps > 0 and result.concurrency == 2  # min(8 clients, 2 requests)
     assert reference.doc_embeddings.shape == (4, 16)
 
 
@@ -140,7 +138,14 @@ class TestRunBenchmark:
         good_bf16 = results[2]
         assert good_bf16.error is None and good_bf16.size_ratio == pytest.approx(0.5)
         assert good_bf16.cos_mean_vs_fp32 < 1.0  # compared with the fp32 reference on the same dataset
+        assert good_bf16.peak_vram_mb is None  # CPU device
         assert all(r.error == "RuntimeError: cannot load" and r.ndcg_at_10 is None for r in results[4:])
+
+    def test_costs_are_filled_when_an_hourly_price_is_given(self):
+        config = Config(models=("good",), precisions=("fp32",), device="cpu", repeats=1, latency_queries=2,
+                        concurrency=2, hourly_cost=1.80)
+        [result] = run_benchmark(config, [_evaluation("x")])
+        assert result.cost_per_1m_docs_usd > 0 and result.cost_per_1k_queries_usd > 0
 
     def test_continuing_skips_finished_rows_and_reruns_the_rest(self, monkeypatch):
         loads = []

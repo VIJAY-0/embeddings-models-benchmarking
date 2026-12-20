@@ -68,6 +68,21 @@ def free_memory(device: str) -> None:
         torch.mps.empty_cache()
 
 
+def reset_peak_memory(device: str) -> None:
+    """Start tracking the GPU memory peak from now; does nothing on non-CUDA devices."""
+    if device.startswith("cuda"):
+        torch.cuda.reset_peak_memory_stats(device)
+
+
+def peak_memory_mb(device: str) -> float | None:
+    """Peak GPU memory allocated by this process since the last reset, in MB (10^6 bytes).
+
+    None on devices without CUDA memory statistics (CPU, MPS)."""
+    if not device.startswith("cuda"):
+        return None
+    return torch.cuda.max_memory_allocated(device) / 1e6
+
+
 def _mps_available() -> bool:
     mps = getattr(torch.backends, "mps", None)
     return bool(mps is not None and mps.is_available())
