@@ -2,7 +2,7 @@
 .venv/
 
 # Downloaded model weights and generated outputs (large, reproducible)
-models/
+/models/
 results/
 backups/
 ec2_logs_*

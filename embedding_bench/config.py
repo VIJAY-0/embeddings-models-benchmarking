@@ -6,8 +6,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from .catalog import CATALOG
-from .dataset_catalog import DEFAULT_DATASETS, find_dataset
+from .data.catalog import DEFAULT_DATASETS, find_dataset
+from .models.catalog import CATALOG
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 

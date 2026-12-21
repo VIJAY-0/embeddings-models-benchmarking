@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from embedding_bench.runlog import duration, log, tee_output
+from embedding_bench.run.log import duration, log, tee_output
 
 
 @pytest.mark.parametrize("seconds, text", [(0, "0s"), (42.4, "42s"), (185, "3m05s"), (3725, "1h02m")])

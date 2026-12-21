@@ -21,12 +21,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .config import Config
-from .runlog import log
+from ..config import Config
+from .log import log
 
 if TYPE_CHECKING:
-    from .data import EvaluationSet
-    from .metrics import Reference
+    from ..data.evaluation_sets import EvaluationSet
+    from ..measurement.metrics import Reference
     from .results import Result
 
 # The settings that decide what a row measures; a run can only be continued with the same values.
@@ -105,7 +105,7 @@ class ReferenceStore:
         """The saved reference, or None if there is none or it was made from different data."""
         import numpy as np
 
-        from .metrics import Ranking, Reference
+        from ..measurement.metrics import Ranking, Reference
 
         path = self._path(model, evaluation.name)
         if not path.is_file():

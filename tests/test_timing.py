@@ -5,7 +5,7 @@ import threading
 import numpy as np
 import pytest
 
-from embedding_bench.timing import (ConcurrentServing, DocumentThroughput, LatencySummary, ServingResult,
+from embedding_bench.measurement.timing import (ConcurrentServing, DocumentThroughput, LatencySummary, ServingResult,
                                     SingleQueryLatency)
 
 

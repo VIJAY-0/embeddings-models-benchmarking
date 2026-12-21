@@ -6,9 +6,9 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaModel
 
-from embedding_bench.bidirectional import make_bidirectional
 from embedding_bench.config import PRECISIONS, Config
-from embedding_bench.model import LOAD_DTYPES, EmbeddingModel, _ByteCounter
+from embedding_bench.models.bidirectional import make_bidirectional
+from embedding_bench.models.embedding_model import LOAD_DTYPES, EmbeddingModel, _ByteCounter
 
 
 def _tiny_llama(attn: str) -> LlamaModel:

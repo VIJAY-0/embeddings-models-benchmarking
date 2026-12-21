@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from embedding_bench.dataset_catalog import DATASETS, DEFAULT_DATASETS, expand_datasets, find_dataset
+from embedding_bench.data.catalog import DATASETS, DEFAULT_DATASETS, expand_datasets, find_dataset
 
 
 def test_keys_are_unique_and_revisions_are_pinned_commits():

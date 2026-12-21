@@ -3,7 +3,7 @@
 import pytest
 
 from embedding_bench.config import Config
-from embedding_bench.data import (EvaluationSet, load_evaluation_sets, pair_limit, parse_qrels, read_jsonl,
+from embedding_bench.data.evaluation_sets import (EvaluationSet, load_evaluation_sets, pair_limit, parse_qrels, read_jsonl,
                                   sample_retrieval_set)
 
 

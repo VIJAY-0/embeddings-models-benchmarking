@@ -12,9 +12,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Sequence
 
-from .catalog import CATALOG, expand_models
 from .config import DEFAULT_MODELS, PRECISIONS, PROJECT_ROOT, Config
-from .dataset_catalog import DATASETS, expand_datasets
+from .data.catalog import DATASETS, expand_datasets
+from .models.catalog import CATALOG, expand_models
 
 DESCRIPTION = """\
 Benchmark sentence-embedding models under different precisions, on CPU or GPU.
@@ -124,7 +124,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.download_only:
         if (status := download(config)) != 0:
             return status
-        from .data import load_evaluation_sets
+        from .data.evaluation_sets import load_evaluation_sets
 
         load_evaluation_sets(config)  # downloads and caches the datasets
         return 0
@@ -132,10 +132,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Heavy imports only now that a run is certain.
     import torch
 
-    from .checkpoint import find_previous, load_previous, settings_differences
-    from .device import resolve_device
-    from .results import run_stem
-    from .runlog import tee_output
+    from .run.checkpoint import find_previous, load_previous, settings_differences
+    from .system.device import resolve_device
+    from .run.results import run_stem
+    from .run.log import tee_output
 
     try:
         device = resolve_device(config.device)
@@ -178,12 +178,12 @@ def _run(config: Config, stem: Path, previous) -> int:
     """Download, load the datasets, run (continuing `previous` if given) and save to `stem`.csv/.json."""
     import torch
 
-    from .benchmark import run_benchmark
-    from .checkpoint import ReferenceStore
-    from .data import load_evaluation_sets
-    from .device import describe_device
-    from .environment import describe_environment
-    from .results import render_summary, render_table, summarize, write_results
+    from .run.benchmark import run_benchmark
+    from .run.checkpoint import ReferenceStore
+    from .data.evaluation_sets import load_evaluation_sets
+    from .system.device import describe_device
+    from .system.environment import describe_environment
+    from .run.results import render_summary, render_table, summarize, write_results
 
     print(f"torch {torch.__version__}, threads: {torch.get_num_threads()}")
     print(f"device: {describe_device(config.device)}")
@@ -244,7 +244,7 @@ def unmounted_drive(out_dir: Path, is_mount: Callable[[str], bool] = os.path.ism
 
 
 def download(config: Config) -> int:
-    from .hub import DownloadError, download_models
+    from .models.hub import DownloadError, download_models
 
     print("Checking models on Hugging Face ...", flush=True)
     try:

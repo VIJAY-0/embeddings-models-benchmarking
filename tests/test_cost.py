@@ -2,8 +2,8 @@
 
 import pytest
 
-from embedding_bench.cost import CostModel, add_costs
-from embedding_bench.results import Result
+from embedding_bench.measurement.cost import CostModel, add_costs
+from embedding_bench.run.results import Result
 
 
 class TestCostModel:

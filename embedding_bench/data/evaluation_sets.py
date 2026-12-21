@@ -1,6 +1,6 @@
 """Evaluation data: queries, a corpus, and which documents are relevant to each query.
 
-Sources: the published retrieval benchmarks in dataset_catalog.py (BEIR collections with graded qrels, and
+Sources: the published retrieval benchmarks in catalog.py (BEIR collections with graded qrels, and
 Natural Questions as question-answer pairs), and your own JSONL file of pairs.
 
 Large collections are sampled so a run stays tractable: up to `max_queries` judged queries (a seeded random
@@ -16,9 +16,9 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import numpy as np
 
-from .config import Config
-from .dataset_catalog import DatasetSpec, find_dataset
-from .runlog import log
+from ..config import Config
+from ..run.log import log
+from .catalog import DatasetSpec, find_dataset
 
 
 @dataclass(frozen=True)

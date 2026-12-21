@@ -8,18 +8,18 @@ from typing import TYPE_CHECKING, Callable, Sequence
 
 import numpy as np
 
-from .config import REFERENCE_PRECISION, Config
-from .cost import add_costs
-from .data import EvaluationSet
-from .metrics import QualityMetrics, Ranking, Reference, fidelity
-from .results import Result, add_ratios
-from .runlog import duration, log
-from .timing import (ConcurrentServing, DocumentThroughput, Encoder, LatencySummary, ServingResult,
+from ..config import REFERENCE_PRECISION, Config
+from ..data.evaluation_sets import EvaluationSet
+from ..measurement.cost import add_costs
+from ..measurement.metrics import QualityMetrics, Ranking, Reference, fidelity
+from ..measurement.timing import (ConcurrentServing, DocumentThroughput, Encoder, LatencySummary, ServingResult,
                      SingleQueryLatency, ThroughputResult)
+from .log import duration, log
+from .results import Result, add_ratios
 
 if TYPE_CHECKING:
     from .checkpoint import ReferenceStore
-    from .model import EmbeddingModel
+    from ..models.embedding_model import EmbeddingModel
 
 PROGRESS_CHUNK = 256  # texts encoded per call when progress is logged
 PROGRESS_SECONDS = 30  # at most one progress line this often
@@ -130,8 +130,8 @@ def run_benchmark(config: Config, evaluations: Sequence[EvaluationSet],
     with them; a model's are deleted once all its rows have succeeded. A failed save is logged and tried
     again after the next row, so a locked or briefly unavailable results file does not stop the run.
     """
-    from .device import free_memory, peak_memory_mb, reset_peak_memory
-    from .model import EmbeddingModel
+    from ..system.device import free_memory, peak_memory_mb, reset_peak_memory
+    from ..models.embedding_model import EmbeddingModel
 
     order = {key: i for i, key in enumerate((m, p, e.name) for m in config.models for p in config.run_precisions
                                             for e in evaluations)}

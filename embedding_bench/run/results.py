@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Sequence, TextIO
 
-from .config import REFERENCE_PRECISION, Config
+from ..config import REFERENCE_PRECISION, Config
 
 
 def column(name: str | None = None, label: str | None = None) -> Any:

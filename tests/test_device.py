@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from embedding_bench.device import peak_memory_mb, reset_peak_memory, resolve_device
+from embedding_bench.system.device import peak_memory_mb, reset_peak_memory, resolve_device
 
 
 @pytest.fixture

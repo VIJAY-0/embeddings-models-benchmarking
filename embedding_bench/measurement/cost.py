@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Sequence
 
 if TYPE_CHECKING:
-    from .results import Result
+    from ..run.results import Result
 
 SECONDS_PER_HOUR = 3600.0
 DOCUMENTS_PER_MILLION = 1_000_000

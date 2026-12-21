@@ -30,8 +30,8 @@ By default every model in the catalog is benchmarked. Pick some with `--models <
 - `--download-only` downloads the models and the datasets, then exits, for example to fetch everything before a long GPU session. All five models are public, so no Hugging Face token is needed.
 - Any other Hugging Face id or local folder also works with `--models`.
 - Queries and documents are encoded with each model's own `query` / `document` prompts, as the model cards prescribe for retrieval.
-- Every catalog model is pinned to the commit whose files were reviewed, in [embedding_bench/catalog.py](embedding_bench/catalog.py). The two NVIDIA models run code from their Hugging Face repos (`trust_remote_code`).
-- `nemotron-8b`'s own code no longer makes attention bidirectional with transformers 4.53 or newer, so it would silently produce wrong embeddings. The benchmark replaces its forward pass with a fixed one ([embedding_bench/bidirectional.py](embedding_bench/bidirectional.py)). The fix is tested to match NVIDIA's own implementation in `nemotron-1b`.
+- Every catalog model is pinned to the commit whose files were reviewed, in [embedding_bench/models/catalog.py](embedding_bench/models/catalog.py). The two NVIDIA models run code from their Hugging Face repos (`trust_remote_code`).
+- `nemotron-8b`'s own code no longer makes attention bidirectional with transformers 4.53 or newer, so it would silently produce wrong embeddings. The benchmark replaces its forward pass with a fixed one ([embedding_bench/models/bidirectional.py](embedding_bench/models/bidirectional.py)). The fix is tested to match NVIDIA's own implementation in `nemotron-1b`.
 - The NVIDIA models have their own licenses. Check them before using the models for anything beyond benchmarking.
 
 ## Run on any machine (one command)
@@ -155,7 +155,7 @@ Results are written to `results/` as a timestamped CSV and JSON, one row per mod
 
 ## Datasets
 
-By default every dataset below is evaluated. Pick some with `--datasets <key> ...`. Except for `nq`, they are the test collections of BEIR (Thakur et al., NeurIPS 2021), the retrieval suite that the MTEB leaderboard also uses (Muennighoff et al., EACL 2023). Each comes with a corpus, queries and relevance judgements made by people. They are loaded from MTEB's copies on Hugging Face, each pinned to the commit that was checked, in [embedding_bench/dataset_catalog.py](embedding_bench/dataset_catalog.py).
+By default every dataset below is evaluated. Pick some with `--datasets <key> ...`. Except for `nq`, they are the test collections of BEIR (Thakur et al., NeurIPS 2021), the retrieval suite that the MTEB leaderboard also uses (Muennighoff et al., EACL 2023). Each comes with a corpus, queries and relevance judgements made by people. They are loaded from MTEB's copies on Hugging Face, each pinned to the commit that was checked, in [embedding_bench/data/catalog.py](embedding_bench/data/catalog.py).
 
 | Key | Dataset (paper) | Domain | Split | Queries | Corpus |
 |---|---|---|---|---|---|
@@ -187,23 +187,28 @@ How they are evaluated:
 ```
 scripts/run_benchmark.py   one-command setup (venv, torch build, requirements) and run; standard library only
 embedding_bench/
-  cli.py           arguments -> Config; download, run, show and save results
-  config.py        Config dataclass and precision defaults
-  catalog.py       the known models and the settings each needs
-  dataset_catalog.py the evaluation datasets (BEIR / MTEB, Natural Questions), pinned to commits
-  hub.py           model folders under models/ and downloading them from Hugging Face
-  device.py        choosing CUDA / MPS / CPU
-  model.py         loading a model at a precision on a device; encoding; size
-  bidirectional.py fix for nemotron-8b's attention
-  data.py          evaluation sets: loading, qrels, sampling queries and corpus; your own JSONL pairs
-  metrics.py       nDCG@10, recall@k, MRR (BEIR definitions) with bootstrap CIs; fidelity to fp32
-  timing.py        DocumentThroughput, SingleQueryLatency (p50/p95) and ConcurrentServing (QPS)
-  cost.py          cost per million documents and per thousand queries from speed and an hourly price
-  benchmark.py     measuring every variant on every dataset; the models x precisions x datasets loop
-  results.py       result rows, ratios, summary over datasets (means and peaks), tables, CSV / JSON (rewritten after every row)
-  checkpoint.py    --resume: continuing a stopped run; fp32 references kept on disk meanwhile
-  runlog.py        timestamped progress lines and the run's .log file
-  environment.py   machine details stored with the results
+  cli.py                  arguments -> Config; download, run, show and save results
+  config.py               Config dataclass and precision defaults
+  models/                 what is benchmarked
+    catalog.py            the known models and the settings each needs
+    hub.py                model folders under models/ and downloading them from Hugging Face
+    embedding_model.py    loading a model at a precision on a device; encoding; size
+    bidirectional.py      fix for nemotron-8b's attention
+  data/                   what it is evaluated on
+    catalog.py            the evaluation datasets (BEIR / MTEB, Natural Questions), pinned to commits
+    evaluation_sets.py    loading, qrels, sampling queries and corpus; your own JSONL pairs
+  measurement/            how each row is measured
+    timing.py             DocumentThroughput, SingleQueryLatency (p50/p95) and ConcurrentServing (QPS)
+    metrics.py            nDCG@10, recall@k, MRR (BEIR definitions) with bootstrap CIs; fidelity to fp32
+    cost.py               cost per million documents and per thousand queries from speed and an hourly price
+  run/                    running a benchmark and what it writes
+    benchmark.py          measuring every variant on every dataset; the models x precisions x datasets loop
+    results.py            result rows, ratios, summary over datasets (means and peaks), tables, CSV / JSON
+    checkpoint.py         --resume: continuing a stopped run; fp32 references kept on disk meanwhile
+    log.py                timestamped progress lines and the run's .log file
+  system/                 the machine
+    device.py             choosing CUDA / MPS / CPU, freeing GPU memory
+    environment.py        machine and software details stored with the results
 tests/             one test file per module; no model download or GPU needed
 ```
 

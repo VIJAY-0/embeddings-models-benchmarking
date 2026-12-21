@@ -3,13 +3,13 @@
 import numpy as np
 import pytest
 
-from embedding_bench import benchmark
-from embedding_bench.benchmark import encode_with_progress, measure, run_benchmark
-from embedding_bench.checkpoint import ReferenceStore
 from embedding_bench.config import Config
-from embedding_bench.data import EvaluationSet
-from embedding_bench.model import EmbeddingModel
-from embedding_bench.results import Result
+from embedding_bench.data.evaluation_sets import EvaluationSet
+from embedding_bench.models.embedding_model import EmbeddingModel
+from embedding_bench.run import benchmark
+from embedding_bench.run.benchmark import encode_with_progress, measure, run_benchmark
+from embedding_bench.run.checkpoint import ReferenceStore
+from embedding_bench.run.results import Result
 
 
 class FakeModel:

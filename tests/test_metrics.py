@@ -5,8 +5,8 @@ import math
 import numpy as np
 import pytest
 
-from embedding_bench import metrics
-from embedding_bench.metrics import Ranking, Reference, fidelity
+from embedding_bench.measurement import metrics
+from embedding_bench.measurement.metrics import Ranking, Reference, fidelity
 
 
 def _unit(rows: np.ndarray) -> np.ndarray:

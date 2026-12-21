@@ -158,7 +158,7 @@ def _explain(model: str, exc: Exception) -> str:
     hints = {
         "RepositoryNotFoundError": "check the id (it is case sensitive), or log in with `hf auth login` if it is private",
         "GatedRepoError": "accept the model's terms on huggingface.co, then log in with `hf auth login` or set HF_TOKEN",
-        "RevisionNotFoundError": "the pinned revision in embedding_bench/catalog.py no longer exists",
+        "RevisionNotFoundError": "the pinned revision in embedding_bench/models/catalog.py no longer exists",
     }
     hint = hints.get(type(exc).__name__, "check the network connection to huggingface.co")
     return f"could not download {model} from Hugging Face ({type(exc).__name__}: {exc}). Hint: {hint}."

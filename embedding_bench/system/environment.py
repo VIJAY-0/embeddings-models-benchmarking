@@ -12,7 +12,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-from .config import PROJECT_ROOT
+from ..config import PROJECT_ROOT
 
 
 def describe_environment() -> dict[str, Any]:

@@ -6,11 +6,11 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from embedding_bench.checkpoint import ReferenceStore, find_previous, load_previous, settings_differences
 from embedding_bench.config import Config
-from embedding_bench.data import EvaluationSet
-from embedding_bench.metrics import Ranking, Reference
-from embedding_bench.results import Result, write_results
+from embedding_bench.data.evaluation_sets import EvaluationSet
+from embedding_bench.measurement.metrics import Ranking, Reference
+from embedding_bench.run.checkpoint import ReferenceStore, find_previous, load_previous, settings_differences
+from embedding_bench.run.results import Result, write_results
 
 CONFIG = Config(models=("m",), precisions=("fp32", "fp16"), device="cuda:0", datasets=("scifact",))
 

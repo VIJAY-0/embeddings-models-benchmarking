@@ -7,7 +7,7 @@ from datetime import datetime
 import pytest
 
 from embedding_bench.config import Config
-from embedding_bench.results import (Result, add_ratios, render_summary, render_table, run_stem, summarize,
+from embedding_bench.run.results import (Result, add_ratios, render_summary, render_table, run_stem, summarize,
                                      write_results)
 
 EXPECTED_COLUMNS = [

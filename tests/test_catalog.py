@@ -2,8 +2,8 @@
 
 import pytest
 
-from embedding_bench.catalog import CATALOG, expand_models, find_spec
 from embedding_bench.config import DEFAULT_MODELS
+from embedding_bench.models.catalog import CATALOG, expand_models, find_spec
 
 REQUESTED_MODELS = [
     "Qwen/Qwen3-Embedding-0.6B",

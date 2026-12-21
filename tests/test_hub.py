@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from embedding_bench import hub
-from embedding_bench.hub import DownloadError, _plan, download_models, is_hub_id, model_folder, model_source
+from embedding_bench.models import hub
+from embedding_bench.models.hub import DownloadError, _plan, download_models, is_hub_id, model_folder, model_source
 
 
 class FakeApi:

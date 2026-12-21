@@ -12,9 +12,9 @@ import numpy as np
 import torch
 from sentence_transformers import SentenceTransformer
 
+from ..config import Config
+from ..system.device import bf16_is_native
 from .catalog import ModelSpec, find_spec
-from .config import Config
-from .device import bf16_is_native
 from .hub import model_source
 
 LOAD_DTYPES = {"fp32": torch.float32, "fp16": torch.float16, "bf16": torch.bfloat16, "int8": torch.float32}
