@@ -9,6 +9,8 @@ tokenizers==0.22.2
 safetensors==0.8.0
 datasets==3.6.0
 numpy==2.5.5
+# Loads large models straight onto the GPU (device_map) instead of staging them in CPU memory.
+accelerate==1.16.0
 
 # Tests only
 pytest==9.2.0

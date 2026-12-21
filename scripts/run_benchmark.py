@@ -1,223 +1,161 @@
 #!/usr/bin/env python
-"""Run the whole benchmark on any machine with one command.
+"""Set up the environment and run the benchmark with one command. Uses only the standard library.
 
-What it does:
-  1. Creates the project virtual environment (.venv) if it is missing.
-  2. Installs the pinned versions from requirements.txt.
-  3. Runs embedding_bench on the chosen model.
-  4. Writes a machine report (CPU, memory, OS, library versions, bf16 support)
-     next to the results, so runs from different machines can be told apart.
+  1. Creates .venv if it is missing.
+  2. Installs torch, a CUDA build when an NVIDIA GPU is found (or --device cuda is given), otherwise
+     the CPU build, then the pinned requirements.
+  3. Runs embedding_bench with every other option passed through. It downloads the models from
+     Hugging Face into models/ and the datasets into the Hugging Face cache, and writes results/
+     (including machine details).
 
 Examples:
-  python scripts/run_benchmark.py                          # full run, local model folder
-  python scripts/run_benchmark.py --num-pairs 200          # any embedding_bench option is passed through
-  python scripts/run_benchmark.py --model Qwen/Qwen3-Embedding-0.6B   # Hugging Face id instead of a local folder
-  python scripts/run_benchmark.py --skip-install           # reuse the existing .venv as it is
+  python scripts/run_benchmark.py                                  # all models, GPU if there is one
+  python scripts/run_benchmark.py --models qwen3-0.6b nemotron-1b  # some models (see --list-models)
+  python scripts/run_benchmark.py --device cpu                     # force CPU
+  python scripts/run_benchmark.py --download-only                  # set up and fetch models and datasets
+  python scripts/run_benchmark.py --skip-install --datasets scifact fiqa   # reuse .venv as it is
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import platform
+import re
+import shutil
 import subprocess
 import sys
-from datetime import datetime
+import tempfile
+import urllib.request
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
-DEFAULT_LOCAL_MODEL = "models/Qwen3-Embedding-0.6B"
-DEFAULT_HF_MODEL = "Qwen/Qwen3-Embedding-0.6B"
+GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
+# CUDA 13.x builds need a driver for CUDA 13 (nvidia-smi: "CUDA Version: 13.x") and a GPU of compute
+# capability 7.5 or newer (T4 and later).
+DEFAULT_TORCH_INDEX = "https://download.pytorch.org/whl/cu132"
+TESTED_PYTHON = (3, 12)
 
-
-# ---------------------------------------------------------------- helpers
-
-def run_quietly(command: list[str]) -> str | None:
-    """Return the command's stdout, or None if it fails or is not installed."""
-    try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return result.stdout.strip() if result.returncode == 0 else None
-
-
-def venv_python(venv: Path) -> Path:
-    if platform.system() == "Windows":
-        return venv / "Scripts" / "python.exe"
-    return venv / "bin" / "python"
-
-
-def ensure_environment(venv: Path, skip_install: bool) -> Path:
-    """Create the venv if needed and install the pinned requirements."""
-    python = venv_python(venv)
-    if not python.exists():
-        print(f"Creating virtual environment at {venv} ...", flush=True)
-        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
-    if not skip_install:
-        print("Installing pinned requirements (this is quick once they are present) ...", flush=True)
-        subprocess.run([str(python), "-m", "pip", "install", "-q", "--upgrade", "pip"], check=True)
-        subprocess.run(
-            [str(python), "-m", "pip", "install", "-q", "-r", str(PROJECT / "requirements.txt")],
-            check=True,
-        )
-    return python
-
-
-def resolve_model(model: str) -> str:
-    """A local folder (relative to the project, or absolute) becomes its absolute path; anything else is a Hugging Face id."""
-    local = PROJECT / model
-    if local.exists():
-        return str(local.resolve())
-    if Path(model).exists():
-        return str(Path(model).resolve())
-    return model
-
-
-def output_dir(forwarded: list[str]) -> Path:
-    """Where embedding_bench writes results: --out-dir if given, otherwise results/."""
-    if "--out-dir" in forwarded:
-        value = forwarded[forwarded.index("--out-dir") + 1]
-        return Path(value).resolve()
-    return PROJECT / "results"
-
-
-def result_files(directory: Path) -> set[str]:
-    if not directory.exists():
-        return set()
-    return {p.name for p in directory.glob("benchmark_*")}
-
-
-# ---------------------------------------------------------------- machine info
-
-def cpu_model() -> str | None:
-    system = platform.system()
-    if system == "Windows":
-        return run_quietly(["powershell", "-NoProfile", "-Command",
-                            "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name"])
-    if system == "Darwin":
-        return run_quietly(["sysctl", "-n", "machdep.cpu.brand_string"])
-    try:
-        for line in Path("/proc/cpuinfo").read_text().splitlines():
-            if line.lower().startswith("model name"):
-                return line.split(":", 1)[1].strip()
-    except OSError:
-        pass
-    return None
-
-
-def memory_gb() -> float | None:
-    system = platform.system()
-    if system == "Windows":
-        kib = run_quietly(["powershell", "-NoProfile", "-Command",
-                           "(Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize"])
-        return round(int(kib) / 1024 / 1024, 1) if kib and kib.isdigit() else None
-    if system == "Darwin":
-        size = run_quietly(["sysctl", "-n", "hw.memsize"])
-        return round(int(size) / 1024**3, 1) if size and size.isdigit() else None
-    try:
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith("MemTotal"):
-                return round(int(line.split()[1]) / 1024 / 1024, 1)
-    except (OSError, ValueError):
-        pass
-    return None
-
-
-def gpu_names() -> list[str]:
-    system = platform.system()
-    if system == "Windows":
-        out = run_quietly(["powershell", "-NoProfile", "-Command",
-                           "(Get-CimInstance Win32_VideoController).Name"])
-        return [line.strip() for line in out.splitlines() if line.strip()] if out else []
-    out = run_quietly(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"])
-    return [line.strip() for line in out.splitlines() if line.strip()] if out else []
-
-
-def bf16_hardware_support() -> str:
-    """Whether the CPU has native bf16 instructions. Only checked on Linux; otherwise 'not checked'."""
-    if platform.system() != "Linux":
-        return "not checked on this OS"
-    try:
-        flags = " ".join(
-            line for line in Path("/proc/cpuinfo").read_text().splitlines() if line.startswith("flags")
-        )
-    except OSError:
-        return "unknown"
-    if "avx512_bf16" in flags or "amx_bf16" in flags:
-        return "yes (AVX-512 BF16 or AMX)"
-    return "no"
-
-
-def torch_details(python: Path) -> dict:
-    code = (
-        "import json, torch; "
-        "print(json.dumps({'torch': torch.__version__, 'threads': torch.get_num_threads(), "
-        "'cpu_capability': torch.backends.cpu.get_cpu_capability()}))"
-    )
-    out = run_quietly([str(python), "-c", code])
-    return json.loads(out) if out else {"torch": "not installed"}
-
-
-def git_commit() -> str | None:
-    return run_quietly(["git", "-C", str(PROJECT), "rev-parse", "HEAD"])
-
-
-def machine_report(python: Path, command: list[str], exit_code: int, new_files: list[str]) -> dict:
-    return {
-        "timestamp": datetime.now().isoformat(timespec="seconds"),
-        "hostname": platform.node(),
-        "os": f"{platform.system()} {platform.release()} ({platform.version()})",
-        "machine": platform.machine(),
-        "cpu": cpu_model(),
-        "cpu_logical_cores": os.cpu_count(),
-        "cpu_bf16_hardware": bf16_hardware_support(),
-        "memory_gb": memory_gb(),
-        "gpus": gpu_names(),
-        "python": platform.python_version(),
-        **torch_details(python),
-        "git_commit": git_commit(),
-        "command": command,
-        "exit_code": exit_code,
-        "result_files": new_files,
-    }
-
-
-# ---------------------------------------------------------------- main
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run the embedding benchmark end to end. Other options are passed to embedding_bench.",
-        epilog="Anything not listed here (for example --num-pairs, --precisions) goes to embedding_bench.",
-    )
-    parser.add_argument("--model", default=None,
-                        help=f"local model folder or Hugging Face id (default: {DEFAULT_LOCAL_MODEL} if present, "
-                             f"else {DEFAULT_HF_MODEL})")
+        description="Set up .venv and run embedding_bench. Other options are passed to embedding_bench.")
+    parser.add_argument("--device", default="auto", help="passed to embedding_bench; also decides the torch build")
+    parser.add_argument("--torch", choices=("auto", "cpu", "cuda"), default="auto",
+                        help="torch build to install; auto: cuda when an NVIDIA GPU is found or --device cuda")
+    parser.add_argument("--torch-index", default=DEFAULT_TORCH_INDEX,
+                        help=f"wheel index for the GPU build (default: {DEFAULT_TORCH_INDEX}), "
+                             "for example .../whl/cu134 for a newer driver, or a ROCm index")
     parser.add_argument("--venv", type=Path, default=PROJECT / ".venv", help="virtual environment location")
-    parser.add_argument("--skip-install", action="store_true", help="do not install or update requirements")
+    parser.add_argument("--skip-install", action="store_true", help="use .venv as it is")
     args, forwarded = parser.parse_known_args(argv)
 
-    if args.model is None:
-        args.model = DEFAULT_LOCAL_MODEL if (PROJECT / DEFAULT_LOCAL_MODEL).exists() else DEFAULT_HF_MODEL
-    model_arg = resolve_model(args.model)
+    python = _venv_python(args.venv)
+    if not python.exists():
+        _create_venv(args.venv)
+    gpu = args.torch == "cuda" or (args.torch == "auto" and _wants_gpu(args.device))
+    if not args.skip_install:
+        _install(python, gpu, args.torch_index)
+    if gpu and _python_output(python, "import torch; print(torch.cuda.is_available())") != "True":
+        print("\nWARNING: torch cannot use the GPU. Check that nvidia-smi works and that its 'CUDA Version' "
+              f"is at least that of {args.torch_index.rstrip('/').rsplit('/', 1)[-1]}. "
+              "With --device auto the benchmark falls back to CPU.\n", flush=True)
 
-    python = ensure_environment(args.venv, args.skip_install)
-    out_dir = output_dir(forwarded)
-    before = result_files(out_dir)
-
-    command = [str(python), "-m", "embedding_bench", "--models", model_arg, *forwarded]
+    # Run from the caller's directory so relative paths (--data, --out-dir, model folders) mean what they
+    # say; PYTHONPATH makes the package importable from anywhere.
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(PROJECT), os.environ.get("PYTHONPATH")]))}
+    command = [str(python), "-m", "embedding_bench", "--device", args.device, *forwarded]
     print(f"\nRunning: {' '.join(command)}\n", flush=True)
-    exit_code = subprocess.run(command, cwd=PROJECT).returncode
+    return subprocess.run(command, env=env).returncode
 
-    new_files = sorted(result_files(out_dir) - before)
-    report = machine_report(python, command, exit_code, new_files)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    report_path = out_dir / f"machine_{datetime.now():%Y%m%d-%H%M%S}.json"
-    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
-    print(f"\nMachine report: {report_path}")
-    print(f"Exit code: {exit_code}")
-    return exit_code
+def _venv_python(venv: Path) -> Path:
+    return venv / ("Scripts/python.exe" if platform.system() == "Windows" else "bin/python")
+
+
+def _create_venv(venv: Path) -> None:
+    if sys.version_info[:2] != TESTED_PYTHON:
+        print(f"note: requirements are pinned and tested with Python {TESTED_PYTHON[0]}.{TESTED_PYTHON[1]}, "
+              f"this is {platform.python_version()}. If installation fails, run this script with "
+              f"python{TESTED_PYTHON[0]}.{TESTED_PYTHON[1]}.", flush=True)
+    print(f"Creating virtual environment at {venv} ...", flush=True)
+    if subprocess.run([sys.executable, "-m", "venv", str(venv)]).returncode != 0:
+        # Debian/Ubuntu Pythons without the python3-venv package (Colab, many cloud images) have no
+        # ensurepip: create the venv without pip; _ensure_pip installs it.
+        print("Creating it without pip instead; pip is installed next.", flush=True)
+        shutil.rmtree(venv, ignore_errors=True)
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+
+
+def _ensure_pip(python: Path) -> None:
+    """Install pip into a venv that lacks it, e.g. one left behind by a Python without ensurepip."""
+    if _succeeds(python, "-m", "pip", "--version") or _succeeds(python, "-m", "ensurepip", "--upgrade"):
+        return
+    print(f"Installing pip into the virtual environment from {GET_PIP_URL} ...", flush=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "get-pip.py"
+        urllib.request.urlretrieve(GET_PIP_URL, script)
+        subprocess.run([str(python), str(script), "-q"], check=True)
+
+
+def _succeeds(python: Path, *arguments: str) -> bool:
+    return subprocess.run([str(python), *arguments], capture_output=True).returncode == 0
+
+
+def _wants_gpu(device: str) -> bool:
+    """A GPU torch build for --device cuda*, or for auto when nvidia-smi lists a GPU."""
+    if device.startswith("cuda"):
+        return True
+    if device != "auto" or shutil.which("nvidia-smi") is None:
+        return False
+    listing = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).stdout
+    return "GPU" in listing
+
+
+def _install(python: Path, gpu: bool, torch_index: str) -> None:
+    print("Installing pinned requirements (quick once they are present) ...", flush=True)
+    _ensure_pip(python)
+    _pip(python, "install", "-q", "--upgrade", "pip")
+    if gpu:
+        # Before requirements.txt: its torch pin is then already satisfied by the GPU build,
+        # so its CPU-only extra index is never used for torch.
+        _install_gpu_torch(python, torch_index)
+    _pip(python, "install", "-q", "-r", str(PROJECT / "requirements.txt"))
+
+
+def _install_gpu_torch(python: Path, index_url: str) -> None:
+    """Install the pinned torch from a CUDA (or ROCm) wheel index, replacing a CPU build."""
+    pin = re.search(r"^torch==([^\s#]+)", (PROJECT / "requirements.txt").read_text(encoding="utf-8"), re.MULTILINE)
+    if pin is None:
+        raise SystemExit("requirements.txt has no 'torch==' pin")
+    version = pin.group(1)
+    # Generous timeout: the first import of a CUDA build from a fresh cloud disk can be slow.
+    installed = _python_output(python, "import torch; print(torch.__version__, "
+                                       "bool(torch.version.cuda or getattr(torch.version, 'hip', None)))")
+    if installed:
+        installed_version, gpu_build = installed.split()
+        if gpu_build == "True" and installed_version.split("+")[0] == version:
+            print(f"torch {installed_version} (GPU build) is already installed.", flush=True)
+            return
+        print(f"Replacing torch {installed_version} with a GPU build ...", flush=True)
+        _pip(python, "uninstall", "-q", "-y", "torch")
+    print(f"Installing torch {version} from {index_url} (about 2-3 GB) ...", flush=True)
+    _pip(python, "install", "-q", f"torch=={version}", "--index-url", index_url,
+         "--extra-index-url", "https://pypi.org/simple")  # dependencies the PyTorch index lacks
+
+
+def _pip(python: Path, *arguments: str) -> None:
+    subprocess.run([str(python), "-m", "pip", *arguments], check=True)
+
+
+def _python_output(python: Path, code: str) -> str | None:
+    """Last line printed by `code` in the venv's Python, or None if it fails."""
+    try:
+        result = subprocess.run([str(python), "-c", code], capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = result.stdout.strip().splitlines()
+    return lines[-1] if result.returncode == 0 and lines else None
 
 
 if __name__ == "__main__":
