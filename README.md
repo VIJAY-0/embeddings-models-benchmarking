@@ -25,7 +25,7 @@ By default every model in the catalog is benchmarked. Pick some with `--models <
 | `nemotron-1b` | `nvidia/llama-nemotron-embed-1b-v2` | 1.2B |
 | `nemotron-8b` | `nvidia/llama-embed-nemotron-8b` | 7.5B |
 
-- All models come from Hugging Face. Before benchmarking, each requested model is downloaded into its own folder, for example `models/Qwen3-Embedding-8B/`. The step shows each download's size and checks free disk space first. About 42 GB for all five, since duplicate `.bin` weights are skipped when safetensors exist.
+- All models come from Hugging Face. Before benchmarking, each requested model is downloaded into its own folder, for example `models/Qwen3-Embedding-8B/`; any other Hugging Face model goes into `models/<org>--<name>/`, so two repos with the same name never share a folder. If Hugging Face cannot be reached, an existing copy is used; if it refuses the model (unknown id or revision, gated, private), the run stops and says why. The step shows each download's size and checks free disk space first. About 42 GB for all five, since duplicate `.bin` weights are skipped in any folder that has safetensors.
 - A model that is already complete is only checked, not downloaded again, and an interrupted download resumes. If Hugging Face cannot be reached, existing copies are used. With `HF_HUB_OFFLINE=1`, nothing is checked online.
 - `--download-only` downloads the models and the datasets, then exits, for example to fetch everything before a long GPU session. All five models are public, so no Hugging Face token is needed.
 - Any other Hugging Face id or local folder also works with `--models`.
@@ -98,9 +98,9 @@ On GPU the default precisions are fp32 (the reference), fp16 and bf16. int8 here
 The run writes three files under `--out-dir`, all named `benchmark_<start time>`:
 
 - `.log`: a copy of everything printed. Each line has a timestamp, and long encodes report progress and time left about every 30 seconds.
-- `.csv` and `.json`: the results, rewritten after every row (one model, precision and dataset). Each is replaced in one step, so a run killed while saving still leaves the previous complete file.
+- `.csv` and `.json`: the results, rewritten after every row (one model, precision and dataset). Each is replaced in one step, so a run killed while saving still leaves the previous complete file. The JSON is written first. If a save fails (for example while the CSV is open in Excel), the run logs a warning and saves again after the next row.
 
-`--resume` continues the latest run in `--out-dir`. Finished rows are kept. Missing rows, and rows that failed, are run again. If `--out-dir` has no run yet, `--resume` starts a new one, so you can use the same command for the first run and every restart. A run is only continued with the same settings (models, precisions, datasets, sampling, device); otherwise the command stops with exit code 2 and says what differs. While a model is being measured, its fp32 reference is kept in `benchmark_<start time>_references/`, so precisions measured after a restart still get fidelity columns. The folder is deleted when the model is done.
+`--resume` continues the latest run in `--out-dir`. Finished rows are kept. Missing rows, and rows that failed, are run again. If `--out-dir` has no run yet, `--resume` starts a new one, so you can use the same command for the first run and every restart. A run is only continued with the same settings (models, precisions, datasets, sampling, device); otherwise the command stops with exit code 2 and says what differs. While a model is being measured, its fp32 reference is kept in `benchmark_<start time>_references/`, so precisions measured after a restart still get fidelity columns. The folder is deleted once all of the model's rows have succeeded; while any row failed, it is kept, so the rows `--resume` runs again also get fidelity columns.
 
 On Colab, all of `/content` is erased when the session ends, so put the results on Google Drive. First mount it from a notebook cell:
 

@@ -169,16 +169,17 @@ def write_results(results: Sequence[Result], config: Config, environment: dict[s
     the machine the run started on; `resumed_sessions` the machines of later sessions that continued it.
 
     Each file is written to a temporary name and then renamed over the old one, so a run killed while
-    saving leaves the previous complete file, never a truncated one."""
+    saving leaves the previous complete file, never a truncated one. The JSON, which `--resume` reads, is
+    written first, so it stays current even while the CSV cannot be replaced (open in Excel, say)."""
     csv_path, json_path = stem.with_suffix(".csv"), stem.with_suffix(".json")
-    with _replacing(csv_path, newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(Result("", "", "", "").record()))
-        writer.writeheader()
-        writer.writerows(r.record() for r in results)
     payload = {"args": asdict(config), "environment": environment, "resumed_sessions": list(resumed_sessions),
                "datasets": list(datasets), "summary": summarize(results), "results": [r.record() for r in results]}
     with _replacing(json_path) as f:
         f.write(json.dumps(payload, indent=2, default=str))
+    with _replacing(csv_path, newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(Result("", "", "", "").record()))
+        writer.writeheader()
+        writer.writerows(r.record() for r in results)
     return csv_path, json_path
 
 

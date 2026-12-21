@@ -130,8 +130,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     # Heavy imports only now that a run is certain.
-    from dataclasses import replace
-
     import torch
 
     from .checkpoint import find_previous, load_previous, settings_differences
@@ -144,9 +142,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    # Record the concrete device, precisions and datasets, so a resumed run can be checked against them.
-    config = replace(config, device=device, precisions=tuple(config.run_precisions),
-                     datasets=tuple(config.run_datasets))
+    config = concrete(config, device)
     if config.threads is not None:
         torch.set_num_threads(config.threads)
 
@@ -226,6 +222,16 @@ def _run(config: Config, stem: Path, previous) -> int:
     csv_path, json_path = save(results)
     print(f"\nSaved: {csv_path}\n       {json_path}")
     return 0
+
+
+def concrete(config: Config, device: str) -> Config:
+    """`config` on the resolved `device`, with its precisions and datasets written out, so a resumed run can
+    be checked against them. The device is set first: the default precisions depend on it ('auto' is not
+    a GPU, so deriving them before would give a GPU run the CPU defaults)."""
+    from dataclasses import replace
+
+    config = replace(config, device=device)
+    return replace(config, precisions=tuple(config.run_precisions), datasets=tuple(config.run_datasets))
 
 
 COLAB_DRIVE = "/content/drive"  # where Colab mounts Google Drive

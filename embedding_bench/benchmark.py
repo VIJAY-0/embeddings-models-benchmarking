@@ -127,7 +127,8 @@ def run_benchmark(config: Config, evaluations: Sequence[EvaluationSet],
     `on_result` gets the results so far after each row (used to save them, so a crash late in a long run
     keeps the finished rows). `finished` are rows of an earlier session of this run: they are kept and not
     measured again. `references` keeps the fp32 references on disk, so a later session can still compare
-    with them.
+    with them; a model's are deleted once all its rows have succeeded. A failed save is logged and tried
+    again after the next row, so a locked or briefly unavailable results file does not stop the run.
     """
     from .device import free_memory, peak_memory_mb, reset_peak_memory
     from .model import EmbeddingModel
@@ -146,7 +147,11 @@ def run_benchmark(config: Config, evaluations: Sequence[EvaluationSet],
         add_ratios(results)
         add_costs(results, config.hourly_cost)
         if on_result is not None:
-            on_result(results)
+            try:
+                on_result(results)
+            except OSError as exc:  # e.g. the CSV open in Excel, or a Drive hiccup: not worth hours of work
+                log(f"  WARNING: could not save the results ({type(exc).__name__}: {exc}); "
+                    "trying again after the next row")
         took = f" in {duration(seconds)}" if seconds is not None else ""
         log(f"  [{len(results)}/{total} rows done{took}, {duration(time.monotonic() - started)} elapsed]")
 
@@ -173,10 +178,10 @@ def run_benchmark(config: Config, evaluations: Sequence[EvaluationSet],
                     log(f"  {evaluation.name} ({len(evaluation):,} queries, {len(evaluation.documents):,} documents)")
                     result = Result(model_name, precision, evaluation.name, config.device, size_mb=size_mb)
                     row_start = time.monotonic()
-                    reference = in_memory.get(evaluation.name)
-                    if reference is None and precision != REFERENCE_PRECISION and references is not None:
-                        reference = references.load(model_name, evaluation)
                     try:
+                        reference = in_memory.get(evaluation.name)
+                        if reference is None and precision != REFERENCE_PRECISION and references is not None:
+                            reference = references.load(model_name, evaluation)
                         reset_peak_memory(config.device)
                         own = measure(model, result, evaluation, config, reference)
                         result.peak_vram_mb = peak_memory_mb(config.device)
@@ -198,5 +203,9 @@ def run_benchmark(config: Config, evaluations: Sequence[EvaluationSet],
                 gc.collect()
                 free_memory(config.device)
         if references is not None:
-            references.drop(model_name)
+            if any(r.error is not None for r in results if r.model == model_name):
+                log(f"  keeping {model_name}'s fp32 references, so its failed rows still get fidelity columns "
+                    "when --resume runs them again")
+            else:
+                references.drop(model_name)
     return results

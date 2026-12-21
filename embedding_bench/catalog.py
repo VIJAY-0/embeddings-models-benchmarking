@@ -6,6 +6,7 @@ Any other Hugging Face id or local folder still works; it is loaded with default
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Mapping
 
 
@@ -56,9 +57,12 @@ CATALOG: tuple[ModelSpec, ...] = (
 
 
 def find_spec(model: str) -> ModelSpec | None:
-    """The catalog entry for an alias, a Hugging Face id, or a local folder named after the repo."""
+    """The catalog entry for an alias, a Hugging Face id, or an existing local folder named after the repo.
+
+    Only a real folder is matched by its name: a Hub id from another organisation (unsloth/Qwen3-Embedding-0.6B)
+    is a different model, and must not get the catalog model's pinned revision and loading settings."""
     key = model.strip().rstrip("/\\")
-    folder_name = key.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    folder_name = key.replace("\\", "/").rsplit("/", 1)[-1].lower() if Path(key).is_dir() else None
     for spec in CATALOG:
         if key.lower() in (spec.alias, spec.hf_id.lower()) or folder_name == spec.repo_name.lower():
             return spec

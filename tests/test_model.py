@@ -66,6 +66,34 @@ def test_every_precision_has_a_load_dtype():
     assert set(LOAD_DTYPES) == set(PRECISIONS)
 
 
+@pytest.fixture(scope="module")
+def model_with_dense_head(tmp_path_factory):
+    """A tiny random BERT with pooling and a Dense projection, saved as a SentenceTransformer folder."""
+    from sentence_transformers import SentenceTransformer
+    from sentence_transformers.sentence_transformer.modules import Dense, Pooling, Transformer
+    from transformers import BertConfig, BertModel, BertTokenizerFast
+
+    root = tmp_path_factory.mktemp("dense")
+    vocab = root / "vocab.txt"
+    vocab.write_text("\n".join(["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "a", "b", "c"]), encoding="utf-8")
+    torch.manual_seed(0)
+    BertModel(BertConfig(vocab_size=8, hidden_size=16, num_hidden_layers=1, num_attention_heads=2,
+                         intermediate_size=32)).save_pretrained(root / "bert")
+    BertTokenizerFast(vocab_file=str(vocab)).save_pretrained(root / "bert")
+    SentenceTransformer(modules=[Transformer(str(root / "bert")), Pooling(16), Dense(16, 8)]).save(str(root / "st"))
+    return root / "st"
+
+
+@pytest.mark.parametrize("precision", ["fp16", "bf16"])
+def test_half_precisions_also_cast_modules_after_the_transformer(model_with_dense_head, precision, tmp_path):
+    """`dtype` only reaches the Hugging Face model; sentence-transformers casts the modules after it (5.7 does,
+    on load). Guards against an upgrade that stops doing so, which would fail every fp16/bf16 row."""
+    model = EmbeddingModel.load(str(model_with_dense_head), precision, Config(device="cpu", cache_dir=tmp_path))
+    dense = model._network[2]
+    assert next(dense.parameters()).dtype == LOAD_DTYPES[precision]
+    assert model.encode_documents(["a b", "c"]).shape == (2, 8)  # fp32 Dense on half inputs would fail here
+
+
 def test_int8_refuses_gpu_before_loading_anything():
     with pytest.raises(RuntimeError, match="only runs on CPU"):
         EmbeddingModel.load("org/never-downloaded", "int8", Config(device="cuda:0"))

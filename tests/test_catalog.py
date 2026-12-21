@@ -29,16 +29,25 @@ def test_every_catalog_model_is_pinned_to_a_commit():
         assert spec.revision and len(spec.revision) == 40, spec.hf_id
 
 
-@pytest.mark.parametrize("name", [
-    "qwen3-4b", "Qwen/Qwen3-Embedding-4B", "qwen/qwen3-embedding-4b",
-    "models/Qwen3-Embedding-4B", "D:\\models\\Qwen3-Embedding-4B\\",
-])
-def test_find_spec_by_alias_id_or_folder(name):
+@pytest.mark.parametrize("name", ["qwen3-4b", "Qwen/Qwen3-Embedding-4B", "qwen/qwen3-embedding-4b"])
+def test_find_spec_by_alias_or_id(name):
     assert find_spec(name).hf_id == "Qwen/Qwen3-Embedding-4B"
+
+
+def test_find_spec_by_a_local_folder_named_after_the_repo(tmp_path):
+    folder = tmp_path / "Qwen3-Embedding-4B"
+    folder.mkdir()
+    assert find_spec(str(folder)).hf_id == "Qwen/Qwen3-Embedding-4B"
+    assert find_spec(str(folder) + "\\").hf_id == "Qwen/Qwen3-Embedding-4B"
 
 
 def test_unknown_model_has_no_spec():
     assert find_spec("BAAI/bge-small-en-v1.5") is None
+
+
+def test_another_orgs_model_with_a_catalog_repo_name_has_no_spec():
+    assert find_spec("unsloth/Qwen3-Embedding-0.6B") is None
+    assert find_spec("D:\\no-such-folder\\Qwen3-Embedding-4B") is None  # only a real folder matches by name
 
 
 def test_nemotron_8b_gets_the_attention_fix():

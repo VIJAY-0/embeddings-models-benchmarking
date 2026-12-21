@@ -2,7 +2,7 @@
 
 import pytest
 
-from embedding_bench.cli import catalog_table, dataset_table, parse_config, unmounted_drive
+from embedding_bench.cli import catalog_table, concrete, dataset_table, parse_config, unmounted_drive
 from embedding_bench.config import CPU_DEFAULT_PRECISIONS, DEFAULT_MODELS, GPU_DEFAULT_PRECISIONS, Config, is_gpu
 from embedding_bench.dataset_catalog import DEFAULT_DATASETS
 
@@ -108,6 +108,14 @@ class TestParseConfig:
     def test_invalid_values_exit_with_usage_error(self, argv):
         with pytest.raises(SystemExit):
             parse_config(argv)
+
+
+@pytest.mark.parametrize("device, expected", [("cuda:0", GPU_DEFAULT_PRECISIONS), ("cpu", CPU_DEFAULT_PRECISIONS)])
+def test_auto_device_gets_the_precisions_of_the_device_it_resolves_to(device, expected):
+    config, _ = parse_config([])  # --device auto
+    resolved = concrete(config, device)
+    assert resolved.device == device and resolved.precisions == expected
+    assert resolved.datasets == tuple(DEFAULT_DATASETS)
 
 
 def test_catalog_table_lists_every_model():

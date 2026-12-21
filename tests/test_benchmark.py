@@ -180,6 +180,48 @@ class TestRunBenchmark:
         assert bf16.cos_mean_vs_fp32 < 1.0 and bf16.top10_overlap_vs_fp32 == 1.0
         assert not (tmp_path / "refs").exists()  # deleted once the model is done
 
+    def test_references_are_kept_while_a_row_failed_so_a_rerun_still_gets_fidelity(self, tmp_path, monkeypatch):
+        config = Config(models=("good",), precisions=("bf16",), device="cpu", repeats=1, latency_queries=2)
+        store = ReferenceStore(tmp_path / "refs")
+
+        def load_only_fp32(name, precision, config):
+            if precision != "fp32":
+                raise RuntimeError("out of memory")
+            return FakeModel()
+        monkeypatch.setattr(EmbeddingModel, "load", staticmethod(load_only_fp32))
+        first = run_benchmark(config, [_evaluation("x")], references=store)
+        assert first[1].error == "RuntimeError: out of memory"
+        assert (tmp_path / "refs").exists()
+
+        monkeypatch.setattr(EmbeddingModel, "load", staticmethod(lambda name, precision, config: FakeModel(noise=0.5)))
+        [_, bf16] = run_benchmark(config, [_evaluation("x")], finished=[first[0]], references=store)
+
+        assert bf16.error is None and bf16.cos_mean_vs_fp32 < 1.0
+        assert not (tmp_path / "refs").exists()  # every row has succeeded now
+
+    def test_an_unreadable_reference_only_costs_the_fidelity_columns(self, tmp_path):
+        config = Config(models=("good",), precisions=("bf16",), device="cpu", repeats=1, latency_queries=2)
+        store = ReferenceStore(tmp_path / "refs")
+        store.directory.mkdir()
+        store._path("good", "x").write_bytes(b"PK\x03\x04 cut off by a lost session")
+        fp32 = Result("good", "fp32", "x", "cpu", size_mb=100.0, docs_per_sec=1.0)
+
+        [_, bf16] = run_benchmark(config, [_evaluation("x")], finished=[fp32], references=store)
+
+        assert bf16.error is None and bf16.ndcg_at_10 is not None and bf16.cos_mean_vs_fp32 is None
+
+    def test_a_failed_save_is_retried_after_the_next_row_and_does_not_stop_the_run(self, capsys):
+        saved = []
+
+        def save(results):
+            if len(results) == 2:
+                raise PermissionError("benchmark.csv is open in another program")
+            saved.append(len(results))
+        results = run_benchmark(self.CONFIG, [_evaluation("x"), _evaluation("y")], on_result=save)
+
+        assert len(results) == 8 and saved == [1, 3, 4, 5, 6, 7, 8]
+        assert "could not save the results (PermissionError" in capsys.readouterr().out
+
     def test_a_failing_dataset_does_not_stop_the_others(self):
         bad = EvaluationSet("bad", queries=["q99"], documents=["d0"], relevant=[{0: 1}])  # "q99" cannot be embedded
         results = run_benchmark(Config(models=("good",), precisions=("fp32",), device="cpu", repeats=1),

@@ -4,7 +4,9 @@ A run's results are rewritten after every row, so they always hold everything fi
 them back, checks the run used the same settings, and runs only the missing rows; rows that failed are
 run again. While a model is being measured its fp32 reference (document embeddings and top-10 ranking per
 dataset) is also kept on disk, next to the results, so precisions measured after a restart are still
-compared with fp32. A model's references are deleted once all its precisions are done.
+compared with fp32. A model's references are deleted once all its rows have succeeded; while any failed,
+they are kept, so the rows `--resume` runs again are still compared with fp32. An unreadable reference
+file counts as missing, so it cannot stop a run.
 """
 
 from __future__ import annotations
@@ -14,11 +16,13 @@ import json
 import os
 import re
 import shutil
+import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .config import Config
+from .runlog import log
 
 if TYPE_CHECKING:
     from .data import EvaluationSet
@@ -106,10 +110,15 @@ class ReferenceStore:
         path = self._path(model, evaluation.name)
         if not path.is_file():
             return None
-        with np.load(path) as saved:
-            if str(saved["fingerprint"]) != fingerprint(evaluation):
-                return None
-            return Reference(saved["doc_embeddings"], Ranking(saved["indices"], evaluation.relevant))
+        try:
+            with np.load(path) as saved:
+                if str(saved["fingerprint"]) != fingerprint(evaluation):
+                    return None
+                return Reference(saved["doc_embeddings"], Ranking(saved["indices"], evaluation.relevant))
+        except (OSError, EOFError, ValueError, KeyError, zipfile.BadZipFile) as exc:  # damaged or half-synced
+            log(f"  WARNING: cannot read the fp32 reference {path} ({type(exc).__name__}: {exc}); "
+                "measuring without fidelity columns")
+            return None
 
     def drop(self, model: str) -> None:
         for path in self.directory.glob(f"{_slug(model)}__*.npz"):

@@ -1,13 +1,16 @@
 """Model folders on disk and downloading them from Hugging Face.
 
-Each model lives in `models/<repo name>`. Everything is downloaded before the benchmark starts, so a
-typo, a network problem or a full disk stops the run at once, not hours into it. Downloads resume if
-interrupted, and complete models are only checked, not downloaded again.
+A catalog model lives in `models/<repo name>` (their names are unique); any other Hub model in
+`models/<org>--<name>`, so two repos with the same name never share a folder. Everything is downloaded
+before the benchmark starts, so a typo, a network problem or a full disk stops the run at once, not hours
+into it. Downloads resume if interrupted, and complete models are only checked, not downloaded again.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import glob
+import posixpath
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,8 +18,13 @@ from typing import Any, Callable
 
 from .catalog import find_spec
 
-# Not downloaded when a repo has safetensors weights: the same weights in other formats.
-DUPLICATE_WEIGHTS = ("*.bin", "*.pt", "*.pth", "*.h5", "*.msgpack", "*.onnx", "*.gguf", "onnx/*", "openvino/*")
+# Not downloaded when a repo has safetensors weights: weights for other frameworks and runtimes.
+OTHER_FORMATS = ("*.h5", "*.msgpack", "*.onnx", "*.gguf", "onnx/*", "openvino/*")
+# PyTorch weights in older formats: skipped only in a folder that has its own safetensors, since a module
+# in a subfolder (2_Dense/pytorch_model.bin) may have no other copy.
+TORCH_FORMATS = ("*.bin", "*.pt", "*.pth")
+# How the Hub refuses a model (no such repo or revision, private, gated), as opposed to not answering.
+REFUSED_STATUSES = (401, 403, 404)
 DISK_HEADROOM = 1.05  # want 5% more free space than the files need
 
 
@@ -29,11 +37,17 @@ def is_hub_id(model: str) -> bool:
     return not Path(model).is_dir() and model.count("/") == 1 and not model.startswith((".", "/"))
 
 
+def model_folder(model: str, models_dir: Path) -> Path:
+    """Where a Hub model is downloaded: `<repo name>` for catalog models, `<org>--<name>` for any other."""
+    spec = find_spec(model)
+    return models_dir / (spec.repo_name if spec is not None else model.replace("/", "--"))
+
+
 def model_source(model: str, models_dir: Path) -> str:
     """What to load: an existing folder, else the downloaded copy in `models_dir`, else the hub id."""
     if Path(model).is_dir():
         return str(Path(model).resolve())
-    local = models_dir / model.split("/")[-1]
+    local = model_folder(model, models_dir)
     if (local / "modules.json").is_file() or (local / "config.json").is_file():
         return str(local.resolve())
     return model
@@ -55,7 +69,7 @@ def download_models(
     api: Any | None = None,
     fetch: Callable[..., Any] | None = None,
 ) -> None:
-    """Download every Hugging Face model in `models` into `models_dir/<repo name>`.
+    """Download every Hugging Face model in `models` into its folder in `models_dir` (see `model_folder`).
 
     `api` and `fetch` default to huggingface_hub's HfApi() and snapshot_download (replaceable in tests).
     """
@@ -87,20 +101,41 @@ def _plan(model: str, models_dir: Path, api: Any) -> _Plan | None:
     """What to download for one model, or None to use an existing copy when the Hub cannot be reached."""
     spec = find_spec(model)
     revision = spec.revision if spec is not None else None
+    target = model_folder(model, models_dir)
     try:
         info = api.model_info(model, revision=revision, files_metadata=True)
     except Exception as exc:  # RepositoryNotFoundError, GatedRepoError, network errors, ...
-        if model_source(model, models_dir) != model:
-            print(f"{model}: cannot reach Hugging Face ({type(exc).__name__}); using the copy in {models_dir}")
+        has_copy = model_source(model, models_dir) != model
+        if has_copy and not _refused(exc):
+            print(f"{model}: cannot reach Hugging Face ({type(exc).__name__}); using the copy in {target}")
             return None
-        raise DownloadError(_explain(model, exc)) from exc
+        hint = (f" A copy is in {target}; set HF_HUB_OFFLINE=1 to use it without asking Hugging Face."
+                if has_copy else "")
+        raise DownloadError(_explain(model, exc) + hint) from exc
 
     files = [(sibling.rfilename, sibling.size or 0) for sibling in info.siblings]
-    ignore = DUPLICATE_WEIGHTS if any(name.endswith(".safetensors") for name, _ in files) else ()
+    ignore = _skipped([name for name, _ in files])
     wanted = [(name, size) for name, size in files if not any(fnmatch.fnmatch(name, p) for p in ignore)]
-    target = models_dir / model.split("/")[-1]
     missing = sum(size for name, size in wanted if not _complete(target / name, size))
     return _Plan(model, revision, target, ignore, sum(size for _, size in wanted), missing)
+
+
+def _refused(exc: Exception) -> bool:
+    """True when the Hub answered that this model, at this revision, cannot be had, rather than not
+    answering at all (a connection error, a timeout, a server error)."""
+    return getattr(getattr(exc, "response", None), "status_code", None) in REFUSED_STATUSES
+
+
+def _skipped(files: list[str]) -> tuple[str, ...]:
+    """Patterns for the repo files not to download; none when it has no safetensors weights. PyTorch
+    duplicates are listed by exact name, because `*.bin` would also match files in subfolders (fnmatch's
+    `*` crosses '/'), such as a module's only copy of its weights."""
+    with_safetensors = {posixpath.dirname(name) for name in files if name.endswith(".safetensors")}
+    if not with_safetensors:
+        return ()
+    duplicates = [name for name in files if posixpath.dirname(name) in with_safetensors
+                  and any(fnmatch.fnmatch(posixpath.basename(name), p) for p in TORCH_FORMATS)]
+    return OTHER_FORMATS + tuple(glob.escape(name) for name in duplicates)
 
 
 def _complete(path: Path, size: int) -> bool:
